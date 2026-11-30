@@ -267,6 +267,14 @@ def _execute_chokepoint_job(job_id: str) -> None:
         logger.exception("ChokepointImportJob %s failed: %s", job_id, exc)
         job.status = ChokepointImportJob.Status.FAILED
         job.error = f"{exc}\n\n{stderr_buf.getvalue()}"
+        # The command can fail before its own error handling runs (e.g. missing --dir), which would leave
+        # an empty STAGED snapshot that looks promotable. Never leave a failed job's snapshot STAGED.
+        try:
+            ChokepointSnapshot.objects.filter(
+                id=snapshot.id, status=ChokepointSnapshot.Status.STAGED,
+            ).update(status=ChokepointSnapshot.Status.FAILED)
+        except Exception:
+            logger.exception("Could not mark chokepoint snapshot %s as FAILED", snapshot.id)
 
     job.log = stdout_buf.getvalue()
     job.finished_at = datetime.now(tz=timezone.utc)

@@ -412,6 +412,13 @@ def _format_chokepoint_guidance_for_prompt(playbook_context: dict | None) -> str
         telemetry = (entry.telemetry_prerequisites or '').strip()
         if telemetry:
             details.append(f"Telemetry: {telemetry[:160]}")
+        entry_meta = entry.metadata if isinstance(entry.metadata, dict) else {}
+        prereq_values = entry_meta.get("prerequisites") or []
+        if isinstance(prereq_values, str):
+            prereq_values = [prereq_values]
+        prereq_text = "; ".join(str(v).strip() for v in prereq_values if str(v).strip())
+        if prereq_text:
+            details.append(f"Attacker prerequisites: {prereq_text[:160]}")
         context_text = (entry.detection_context or '').strip()
         if context_text:
             details.append(f"Context: {context_text[:180]}")

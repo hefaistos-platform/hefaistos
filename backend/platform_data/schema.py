@@ -821,6 +821,7 @@ class Query(graphene.ObjectType):
         source_repo=DEFAULT_CHOKEPOINTS_REPO,
         ref=DEFAULT_CHOKEPOINTS_REF,
     ):
+        _require_superuser(info)
         cache_key = f"chokepoints:latest_revision:{source_repo}:{ref}"
         cached = cache.get(cache_key)
         if cached is not None:
@@ -908,6 +909,7 @@ class Query(graphene.ObjectType):
         )
 
     def resolve_latest_available_ade_revision(self, info, source_repo=DEFAULT_ADE_REPO, ref=DEFAULT_ADE_REF):
+        _require_superuser(info)
         cache_key = f"ade:latest_revision:{source_repo}:{ref}"
         cached = cache.get(cache_key)
         if cached is not None:
@@ -1348,6 +1350,8 @@ class PromoteChokepointSnapshot(graphene.Mutation):
 
         if snapshot.status == ChokepointSnapshot.Status.FAILED:
             raise GraphQLError("Cannot promote a failed snapshot.")
+        if not snapshot.entry_count and not snapshot.entries.exists():
+            raise GraphQLError("Cannot promote a snapshot with no entries.")
 
         _activate_chokepoint_snapshot(snapshot)
         return PromoteChokepointSnapshot(
@@ -1379,6 +1383,8 @@ class RollbackChokepointSnapshot(graphene.Mutation):
 
         if snapshot.status == ChokepointSnapshot.Status.FAILED:
             raise GraphQLError("Cannot roll back to a failed snapshot.")
+        if not snapshot.entry_count and not snapshot.entries.exists():
+            raise GraphQLError("Cannot roll back to a snapshot with no entries.")
 
         _activate_chokepoint_snapshot(snapshot)
         return RollbackChokepointSnapshot(

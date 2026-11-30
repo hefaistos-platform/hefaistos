@@ -483,13 +483,15 @@ class Command(BaseCommand):
                         })
                         tactic = _join_text_values(tactic_values, sep=", ", max_items=6)
 
-                        prerequisites = _collect_list_values(candidate, {
-                            "prerequisites", "telemetry", "telemetryprerequisites",
-                            "requiredtelemetry", "requireddata",
+                        # Upstream "Prerequisites" are attacker preconditions (e.g. "must have local admin"),
+                        # not telemetry requirements: keep them apart so prompts do not mislabel them.
+                        prerequisites = _collect_list_values(candidate, {"prerequisites"})
+                        telemetry_values = _collect_list_values(candidate, {
+                            "telemetry", "telemetryprerequisites", "requiredtelemetry", "requireddata",
                         })
                         log_sources = _collect_list_values(candidate, {"logsources", "logsource"})
                         telemetry_lines = _unique_keep_order(
-                            prerequisites + [f"LogSource: {source}" for source in log_sources]
+                            telemetry_values + [f"LogSource: {source}" for source in log_sources]
                         )
                         telemetry = "\n".join(telemetry_lines)
 
@@ -568,6 +570,7 @@ class Command(BaseCommand):
 
                         entry_metadata = _json_compatible({
                             "technique_codes": technique_codes,
+                            "prerequisites": prerequisites,
                             "det_codes": det_codes,
                             "source_doc_index": doc_idx,
                             "source_entry_index": entry_idx,

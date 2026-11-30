@@ -1056,7 +1056,6 @@ export const FrameworkUpdatesPage: React.FC = () => {
           <Form.Item name="mode" label="Mode">
             <Select style={{ width: 120 }}>
               <Select.Option value="remote">Remote</Select.Option>
-              <Select.Option value="local">Local</Select.Option>
             </Select>
           </Form.Item>
           <Form.Item>

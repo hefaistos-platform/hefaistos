@@ -15,7 +15,7 @@ Detection chokepoints improve quality in three ways:
 - Chokepoints focus attention on high-value detection anchors per ATT&CK technique.
 
 2. Better implementation speed
-- Native hint extraction (`kql`, `spl`, `wazuh_xml`) gives ready-to-adapt query/rule ideas in your target stack.
+- Native hint extraction (`kql`, `spl`, `wazuh_xml`) gives ready-to-adapt query/rule ideas when the upstream YAML carries native-keyed fields. As of upstream `71ede8b3625b` it does not (detections ship as Sigma files under `sigma-rules/`), so hints are currently empty.
 
 3. Better consistency in AI output
 - The AI layer is grounded against active chokepoint data, reducing generic or context-free suggestions.
@@ -119,7 +119,7 @@ Active chokepoints are consumed in multiple AI paths:
 
 1. Workbench / rule generation grounding
 - AI prompt includes `ACTIVE CHOKEPOINT GUIDANCE` for selected ATT&CK technique.
-- Includes telemetry/context and first native hints (`kql`/`spl`/`wazuh_xml`) where available.
+- Includes telemetry, attacker prerequisites, context and first native hints (`kql`/`spl`/`wazuh_xml`) where available (hints are empty with current upstream).
 
 2. General AI knowledge grounding
 - Keyword-based retrieval can append active chokepoint entries to the grounding block.
@@ -195,9 +195,8 @@ docker compose exec backend python manage.py import_detection_chokepoints \
   --dir /path/inside/backend/container/to/detection-chokepoints
 ```
 
-## Important note on `LOCAL` mode from UI
-The management command supports `--mode local --dir ...`, but the async job mutation path currently does not pass `--dir`.
-Operationally, use `REMOTE` mode in the UI unless local path support is extended in the job runner.
+## Important note on `LOCAL` mode
+The management command supports `--mode local --dir ...`, but the async job path does not pass `--dir`, so the Framework Updates UI offers `Remote` only. If a job fails for any reason its snapshot is marked `FAILED`, and promote/rollback refuse snapshots with `FAILED` status or zero entries.
 
 ## Upstream Change Strategy
 
@@ -231,7 +230,9 @@ AI Consumers (ACH, Workbench, Maieutic Engine):
 ## Current Limits and Next Improvements
 
 Current limits:
-- Local mode is best used via direct management command.
+- Local mode is only available via the direct management command.
+- Native rule hints are empty with current upstream (Sigma-only detections); mapping upstream `Detections`/Sigma references is not implemented.
+- Upstream `Prerequisites` (attacker preconditions) are stored in `metadata.prerequisites` and shown to the model as `Attacker prerequisites:`, separate from `Telemetry:` (log sources). Snapshots imported before this change still carry them in telemetry until re-imported.
 - Upstream schema flexibility is heuristic-based, so unusual YAML structures may degrade extraction quality.
 
 Good future improvements:

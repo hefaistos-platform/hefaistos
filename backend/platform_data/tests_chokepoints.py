@@ -1,5 +1,9 @@
 from unittest.mock import patch
 
+from graphql import GraphQLError
+from types import SimpleNamespace
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import AnonymousUser
 from django.core.management import call_command, CommandError
 from django.test import TestCase
 
@@ -8,7 +12,12 @@ from platform_data.models import (
     ChokepointSnapshot,
     PlatformDataVersion,
 )
-from platform_data.schema import _activate_chokepoint_snapshot
+from platform_data.schema import (
+    PromoteChokepointSnapshot,
+    Query,
+    RollbackChokepointSnapshot,
+    _activate_chokepoint_snapshot,
+)
 
 
 class ChokepointImportCommandTests(TestCase):
@@ -130,7 +139,10 @@ Intel:
         self.assertEqual(entry.sub_technique_id, "T1078.004")
         self.assertIn("Steal Web Session Cookie", entry.technique_name)
         self.assertIn("Credential Access", entry.tactic)
-        self.assertIn("Victim must visit phishing page", entry.telemetry_prerequisites)
+        # Attacker prerequisites are not telemetry: stored in metadata, telemetry holds log sources only.
+        self.assertNotIn("Victim must visit phishing page", entry.telemetry_prerequisites)
+        self.assertIn("Entra ID Sign-in Logs", entry.telemetry_prerequisites)
+        self.assertEqual((entry.metadata or {}).get("prerequisites"), ["Victim must visit phishing page"])
         self.assertIn("Known bypasses:", entry.detection_context)
         self.assertIn("https://www.elastic.co/security-labs/tycoon-2fa-aitm-detection-engineering", entry.references)
 
@@ -242,3 +254,86 @@ class ChokepointActivationTests(TestCase):
 
         version_row = PlatformDataVersion.objects.get(framework="detection-chokepoints")
         self.assertEqual(version_row.version, "bbbbbbbbbbbb")
+
+
+REPO = "https://github.com/iimp0ster/detection-chokepoints"
+
+
+def _info(user):
+    return SimpleNamespace(context=SimpleNamespace(user=user))
+
+
+class ChokepointSafetyTests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.superuser = User.objects.create_user(username="cp_root", password="x", is_superuser=True)
+        self.regular = User.objects.create_user(username="cp_user", password="x")
+
+    def test_local_mode_job_marks_snapshot_failed_and_not_promotable(self):
+        from platform_data.models import ChokepointImportJob
+        from platform_data.tasks import _execute_chokepoint_job
+
+        job = ChokepointImportJob.objects.create(
+            source_repo=REPO, source_ref="main", mode=ChokepointImportJob.Mode.LOCAL,
+        )
+        _execute_chokepoint_job(str(job.id))
+        job.refresh_from_db()
+        self.assertEqual(job.status, ChokepointImportJob.Status.FAILED)
+        self.assertEqual(job.snapshot.status, ChokepointSnapshot.Status.FAILED)
+        with self.assertRaises(GraphQLError):
+            PromoteChokepointSnapshot.mutate(None, _info(self.superuser), job.snapshot.id)
+
+    def test_promote_and_rollback_refuse_empty_snapshot(self):
+        good = ChokepointSnapshot.objects.create(
+            source_repo=REPO, source_ref="main", status=ChokepointSnapshot.Status.ACTIVE, entry_count=18,
+        )
+        empty = ChokepointSnapshot.objects.create(
+            source_repo=REPO, source_ref="main", status=ChokepointSnapshot.Status.STAGED, entry_count=0,
+        )
+        for mutation in (PromoteChokepointSnapshot, RollbackChokepointSnapshot):
+            with self.assertRaisesMessage(GraphQLError, "no entries"):
+                mutation.mutate(None, _info(self.superuser), empty.id)
+        good.refresh_from_db()
+        self.assertEqual(good.status, ChokepointSnapshot.Status.ACTIVE)
+
+    def test_promote_still_works_for_snapshot_with_entries(self):
+        staged = ChokepointSnapshot.objects.create(
+            source_repo=REPO, source_ref="main", status=ChokepointSnapshot.Status.STAGED, entry_count=3,
+        )
+        result = PromoteChokepointSnapshot.mutate(None, _info(self.superuser), staged.id)
+        self.assertTrue(result.success)
+        staged.refresh_from_db()
+        self.assertEqual(staged.status, ChokepointSnapshot.Status.ACTIVE)
+
+    def test_revision_lookups_require_superuser(self):
+        q = Query()
+        for resolver in (q.resolve_latest_available_chokepoint_revision, q.resolve_latest_available_ade_revision):
+            for user in (AnonymousUser(), self.regular):
+                with patch("platform_data.schema.fetch_latest_ref_sha") as fetch_cp, \
+                        patch("platform_data.schema.fetch_latest_ade_sha") as fetch_ade:
+                    with self.assertRaises(GraphQLError):
+                        resolver(_info(user))
+                    fetch_cp.assert_not_called()
+                    fetch_ade.assert_not_called()
+
+    def test_revision_lookup_allows_superuser(self):
+        with patch("platform_data.schema.fetch_latest_ref_sha", return_value="abc123"):
+            self.assertEqual(Query().resolve_latest_available_chokepoint_revision(_info(self.superuser)), "abc123")
+
+
+class ChokepointPromptFormattingTests(TestCase):
+    def test_prerequisites_are_not_labelled_telemetry(self):
+        from ai_assistant.engine import _format_chokepoint_guidance_for_prompt
+
+        snap = ChokepointSnapshot.objects.create(
+            source_repo=REPO, source_ref="main", status=ChokepointSnapshot.Status.ACTIVE, entry_count=1,
+        )
+        ChokepointEntry.objects.create(
+            snapshot=snap, entry_key="k", title="LSASS access", primary_technique_id="T1003",
+            sub_technique_id="T1003.001", telemetry_prerequisites="LogSource: Sysmon 10",
+            metadata={"prerequisites": ["The attacker must have local administrator or SYSTEM privileges"]},
+        )
+        text = _format_chokepoint_guidance_for_prompt({"technique_id": "T1003.001"})
+        self.assertIn("Telemetry: LogSource: Sysmon 10", text)
+        self.assertIn("Attacker prerequisites: The attacker must have local administrator", text)
+        self.assertNotIn("Telemetry: The attacker must", text)
