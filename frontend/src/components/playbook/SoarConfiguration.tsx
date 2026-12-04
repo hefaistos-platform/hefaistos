@@ -59,7 +59,7 @@ interface SoarProps {
 // ──────────────────────────────────────────────────────────────────────────────
 
 /** Threat surface taxonomy (mirrors SURFACE_KEYWORD_MAP in opentide_compiler.py). */
-const SURFACE_TAXONOMY: { group: string; items: string[] }[] = [
+export const SURFACE_TAXONOMY: { group: string; items: string[] }[] = [
   {
     group: 'Operating System',
     items: ['OS::Windows', 'OS::Linux', 'OS::macOS', 'OS::iOS', 'OS::Android'],

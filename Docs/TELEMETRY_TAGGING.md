@@ -13,11 +13,12 @@ analyst has already completed the behavior-first engineering work (technique
 selection, strategic goal, technical context, the detection rule itself, and threat
 surface taxonomy).
 
-It produces an editable, reviewable tag list attached to the Workbench object. That
-list travels with the detection into Rule Hub and downstream exports, so anyone
-consuming the detection (a SIEM team, a reviewer, a future maintainer) can see exactly
-what telemetry the author believed the rule needed — without reverse-engineering it
-from the query body or chasing the original author down.
+It produces an editable, reviewable tag list attached to the Workbench object. The list
+is stored with the Workbench and shown in the Workbench sidebar, so anyone opening the
+Workbench (a reviewer, a future maintainer) can see exactly what telemetry the author
+believed the rule needed — without reverse-engineering it from the query body or
+chasing the original author down. The tags are **not yet** copied into Rule Hub rules,
+HEX/OpenTIDE exports or instance sharing; surfacing them there is a planned improvement.
 
 ## Why This Exists
 

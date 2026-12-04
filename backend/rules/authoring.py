@@ -34,6 +34,15 @@ def document_for_rule(rule):
                 'created': rule.created_at.isoformat() if rule.created_at else '',
                 'modified': rule.updated_at.isoformat() if rule.updated_at else '',
                 'mitre': {}, 'capability': {}, 'response': {}, 'tags': [], 'status': 'experimental'}
+    if rule.playbook_id:
+        # Workbench-owned native rule: carry the Workbench's technique, severity and tags into the copy,
+        # otherwise the duplicate has no ATT&CK technique and fails the strict publish schema.
+        graph = rule.playbook
+        if graph.mitre_technique_id:
+            metadata['mitre'] = {'technique_id': graph.mitre_technique.technique_id}
+        if graph.default_severity:
+            metadata['response'] = {'severity': graph.default_severity}
+        metadata['tags'] = sorted(graph.tags.names())
     doc = {'metadata': metadata, 'platforms': {}}
     if rule.format == 'OPENTIDE':
         parsed = yaml.safe_load(rule.raw_content)

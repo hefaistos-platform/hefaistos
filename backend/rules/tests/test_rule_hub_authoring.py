@@ -6,7 +6,7 @@ from django.test import TestCase, SimpleTestCase
 from organizations.models import Organization
 from identity.models import CustomUser
 from playbooks.models import PlaybookGraph
-from rules.models import DetectionRule
+from rules.models import DetectionRule, RuleRepository
 from rules.authoring import save_draft, document_for_rule, publish_yaml, preview_publish, publish_preview, validate_destination
 from rules.schema import LinkRuleWorkbench, DuplicateRule
 
@@ -89,6 +89,37 @@ class RuleHubAuthoringTests(TestCase):
         self.assertNotEqual(copied.sigma_id, rule.sigma_id)
         self.assertIsNone(copied.playbook_id)
         self.assertIsNone(copied.attached_workbench_id)
+
+    def test_duplicate_native_workbench_rule_keeps_workbench_metadata(self):
+        from platform_data.models import MitreAttackTechnique
+        technique = MitreAttackTechnique.objects.create(technique_id='T1003.001', name='LSASS Memory', url='https://attack.mitre.org/techniques/T1003/001/')
+        graph = PlaybookGraph.objects.create(title='LSASS', organization=self.org, author=self.user,
+                                             mitre_technique=technique, default_severity='HIGH')
+        from tags.models import TenantTag, TaggedGraph
+        for name in ('credential-access', 'lsass'):
+            tag = TenantTag.objects.create(name=name, slug=name, organization=self.org)
+            TaggedGraph.objects.create(tag=tag, content_object=graph)
+        rule = DetectionRule.objects.create(title='LSASS access', description='Detect LSASS memory access.', format='KQL', raw_content='DeviceEvents | take 1',
+                                            organization=self.org, author=self.user.username, playbook=graph,
+                                            repository=RuleRepository.objects.create(organization=self.org, name='Rule Repo'))
+        self.assertIsNone(rule.authoring_document)
+        copied = DuplicateRule.mutate(None, self.info, rule.pk).rule
+        metadata = copied.authoring_document['metadata']
+        self.assertEqual(metadata['mitre']['technique_id'], 'T1003.001')
+        self.assertEqual(metadata['response']['severity'], 'HIGH')
+        self.assertEqual(metadata['tags'], ['credential-access', 'lsass'])
+        self.assertIsNone(copied.playbook_id)
+        self.assertEqual(yaml.safe_load(publish_yaml(copied))['metadata']['mitre_technique'], 'T1003.001')
+
+    def test_duplicate_native_rule_without_workbench_metadata_still_defaults(self):
+        graph = PlaybookGraph.objects.create(title='Bare', organization=self.org, author=self.user)
+        rule = DetectionRule.objects.create(title='Bare rule', format='KQL', raw_content='DeviceEvents | take 1',
+                                            organization=self.org, author=self.user.username, playbook=graph,
+                                            repository=RuleRepository.objects.create(organization=self.org, name='Rule Repo'))
+        metadata = DuplicateRule.mutate(None, self.info, rule.pk).rule.authoring_document['metadata']
+        self.assertEqual(metadata['mitre'], {})
+        self.assertEqual(metadata['response']['severity'], 'MEDIUM')
+        self.assertEqual(metadata['tags'], [])
 
     @patch('rules.authoring.repository_client')
     def test_preview_publish_only_exact_rule_file(self, factory):

@@ -38,6 +38,12 @@ const GET_RULE_QUERY = gql`
   }
 `;
 
+const DUPLICATE_RULE_MUTATION = gql`
+  mutation DuplicateRule($ruleId: ID!) {
+    duplicateRule(ruleId: $ruleId) { rule { id } }
+  }
+`;
+
 const DELETE_RULE_MUTATION = gql`
   mutation DeleteDetectionRule($ruleId: UUID!) {
     deleteDetectionRule(ruleId: $ruleId) {
@@ -135,6 +141,7 @@ export const RuleDetailPage = () => {
   const { data: currentUserData } = useQuery<{ me: CurrentUser }>(CURRENT_USER_QUERY);
   const [updateRule, { loading: savingRaw }] = useMutation(UPDATE_RULE_MUTATION);
   const [deleteRule] = useMutation(DELETE_RULE_MUTATION);
+  const [duplicateRule, { loading: duplicating }] = useMutation(DUPLICATE_RULE_MUTATION);
 
   if (loading) return <p>Loading rule details...</p>;
   if (error) return <p style={{ color: 'var(--hef-danger-text)' }}>Error fetching rule: {error.message}</p>;
@@ -240,6 +247,21 @@ export const RuleDetailPage = () => {
         {rule.workbenchOwned
           ? <Button type="primary" onClick={() => navigate(`/playbooks/${rule.workbenchId}`)}>Open Workbench editor</Button>
           : <Button type="primary" onClick={() => navigate(`/rules/${rule.id}/edit`)}>Open full editor</Button>}
+        {rule.workbenchOwned && (
+          <Button
+            loading={duplicating}
+            onClick={async () => {
+              try {
+                const res = await duplicateRule({ variables: { ruleId: rule.id } });
+                navigate(`/rules/${res.data.duplicateRule.rule.id}/edit`);
+              } catch (err: any) {
+                message.error(err.message || 'Error duplicating rule');
+              }
+            }}
+          >
+            Duplicate into Rule Hub
+          </Button>
+        )}
         {rule.workbenchId && <Button onClick={() => navigate(`/playbooks/${rule.workbenchId}`)}>Workbench: {rule.workbenchTitle}</Button>}
       </Space>
       <p><strong>Format:</strong> {rule.format === 'FREE' ? `FREE Format${rule.customFormatLabel ? ` (${rule.customFormatLabel})` : ''}` : rule.format}</p>

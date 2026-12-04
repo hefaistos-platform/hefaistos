@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { PlaybookNotes } from './PlaybookNotes';
+import { SURFACE_TAXONOMY } from './SoarConfiguration';
 
 interface SidebarProps {
   playbook: {
@@ -19,6 +20,7 @@ interface SidebarProps {
     telemetryRequirements?: string | null; // JSONString from backend
     telemetryRequirementsGeneratedAt?: string | null;
     telemetryTaggingMissingFields?: string[] | null;
+    threatSurface?: string | null;
   };
   onUpdate: (field: string, value: any) => void;
   onUpdateNodeMappings?: (techniqueIds: string[]) => void;
@@ -35,6 +37,9 @@ interface SidebarProps {
   } | null>;
   derivingTelemetry?: boolean;
   onSaveTelemetryRequirements?: (entries: any[]) => Promise<void>;
+  /** Set when Part 4 is hidden by policy: the sidebar then offers its own Threat Surface picker. */
+  threatSurfaceEditable?: boolean;
+  onSetThreatSurface?: (values: string[]) => Promise<void>;
 }
 
 export const PlaybookSidebar: React.FC<SidebarProps> = ({
@@ -50,6 +55,8 @@ export const PlaybookSidebar: React.FC<SidebarProps> = ({
   onDeriveTelemetry,
   derivingTelemetry,
   onSaveTelemetryRequirements,
+  threatSurfaceEditable,
+  onSetThreatSurface,
 }) => {
     // Local state for the tag input field
     const [tagInput, setTagInput] = useState("");
@@ -415,6 +422,33 @@ export const PlaybookSidebar: React.FC<SidebarProps> = ({
                                 and Threat Surface Taxonomy. Always unverified reference-vocabulary hypotheses —
                                 review before relying on them.
                             </p>
+
+                            {threatSurfaceEditable && onSetThreatSurface && (() => {
+                                let selected: string[] = [];
+                                try { const parsed = JSON.parse(playbook.threatSurface || '[]'); if (Array.isArray(parsed)) selected = parsed; } catch { /* keep empty */ }
+                                return (
+                                    <div className="mb-2 p-2 rounded border border-gray-200 bg-gray-50" data-testid="sidebar-threat-surface">
+                                        <p className="text-[10px] font-semibold text-gray-600 mb-1 leading-tight">
+                                            Threat Surface (required; Part 4 is hidden by policy)
+                                        </p>
+                                        <div className="flex flex-wrap gap-1">
+                                            {SURFACE_TAXONOMY.flatMap(group => group.items).map(item => {
+                                                const active = selected.includes(item);
+                                                return (
+                                                    <button
+                                                        key={item}
+                                                        type="button"
+                                                        onClick={() => void onSetThreatSurface(active ? selected.filter(s => s !== item) : [...selected, item])}
+                                                        className={`px-1.5 py-0.5 rounded text-[10px] border transition-colors ${active ? 'bg-purple-600 text-white border-purple-600' : 'bg-white text-gray-600 border-gray-300 hover:border-purple-400'}`}
+                                                    >
+                                                        {item}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                );
+                            })()}
 
                             <button
                                 type="button"

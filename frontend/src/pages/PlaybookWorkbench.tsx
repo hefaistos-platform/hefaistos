@@ -1555,6 +1555,18 @@ export const PlaybookWorkbench = () => {
       }
   }, [playbookId, updatePlaybookDetails, refetch]);
 
+  // Threat Surface is a hard precondition for Telemetry Tag derivation but is only editable inside Part 4.
+  // When policy hides Part 4, the sidebar offers a picker that saves just this field.
+  const handleSetThreatSurface = useCallback(async (values: string[]) => {
+    if (!playbookId) return;
+    try {
+      await updatePlaybookDetails({ variables: { graphId: playbookId, threatSurface: JSON.stringify(values) } });
+      await refetch();
+    } catch (err: any) {
+      message.error(err?.message || 'Failed to save Threat Surface');
+    }
+  }, [playbookId, updatePlaybookDetails, refetch]);
+
   // Handle edge connections
   const onConnect = useCallback((connection: any) => {
     const newEdge = {
@@ -2851,6 +2863,8 @@ export const PlaybookWorkbench = () => {
               onDeriveTelemetry={handleDeriveTelemetry}
               derivingTelemetry={derivingTelemetry}
               onSaveTelemetryRequirements={handleSaveTelemetryRequirements}
+              threatSurfaceEditable={!resolvedWorkbenchSections.sections.part4.visible}
+              onSetThreatSurface={handleSetThreatSurface}
           />
         </div>
 
