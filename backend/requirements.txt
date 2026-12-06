@@ -74,7 +74,7 @@ pymisp==2.5.17.3
 python-dateutil==2.9.0.post0
 pytz==2025.2
 PyYAML==6.0.3
-requests==2.32.5
+requests==2.33.0
 rsa==4.9.1
 six==1.17.0
 smmap==5.0.2
