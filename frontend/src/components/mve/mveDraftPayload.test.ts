@@ -1,4 +1,11 @@
-import { buildDraftUpdate, deepEqual, draftToFormValues, DraftJsonSnapshot } from './mveDraftPayload';
+import {
+  buildDraftUpdate,
+  deepEqual,
+  draftToFormValues,
+  DraftJsonSnapshot,
+  hasMissingRequiredBooleans,
+  REQUIRED_BOOLEAN_FIELDS,
+} from './mveDraftPayload';
 
 // Synthetic fixture only: a fictional chain of ordered stages for one actor within
 // 3000 ms, plus >= 4 distinct targets in a separate rolling window. The numbers
@@ -190,5 +197,122 @@ describe('draftToFormValues / deepEqual', () => {
     expect(deepEqual({ a: [1, { b: 2 }] }, { a: [1, { b: 2 }] })).toBe(true);
     expect(deepEqual({ a: 1 }, { a: 2 })).toBe(false);
     expect(deepEqual(undefined, undefined)).toBe(true);
+  });
+});
+
+// Regression: drafts saved before the "write only edited fields" change have no explicit
+// booleans, and GENERATION_READY validation requires every one to be a real boolean. The form
+// shows display defaults for them, so an explicit Save must persist the missing ones - and only
+// the missing ones.
+describe('missing required booleans on incomplete drafts', () => {
+  const incomplete = (): DraftJsonSnapshot => ({
+    ...legacyDraft(),
+    baselineStrategy: { baseline_types: ['self_baseline'] },
+    generationProfile: { selected_output_format: 'KQL', generation_mode: 'single_hardened_rule', custom_section: { n: 1 } },
+    downstreamHandoff: { target_workbench_id: 'wb-1', extra_handoff: 'q' },
+  });
+  const fill = (draft: DraftJsonSnapshot, edits: Record<string, unknown> = {}) => {
+    const values = { ...draftToFormValues(draft), ...edits };
+    return buildDraftUpdate({ edited: new Set(Object.keys(edits)), values, base: draft, fresh: draft, fillMissingBooleans: true });
+  };
+
+  test('the required set matches the backend validator list (no auto_open_target_workbench)', () => {
+    expect(REQUIRED_BOOLEAN_FIELDS.size).toBe(1 + 5 + 7 + 4);
+    expect(REQUIRED_BOOLEAN_FIELDS.has('handoffAutoOpenTargetWorkbench')).toBe(false);
+    expect(REQUIRED_BOOLEAN_FIELDS.has('baselineRequired')).toBe(true);
+  });
+
+  test('flag is opt-in: without it nothing is added', () => {
+    const d = incomplete();
+    const r = buildDraftUpdate({ edited: new Set(), values: draftToFormValues(d), base: d, fresh: d });
+    expect(r.variables).toEqual({});
+  });
+
+  test('missing booleans are written with the values the form displays, in every section', () => {
+    const { variables, conflicts } = fill(incomplete());
+    expect(conflicts).toEqual([]);
+    expect((variables.baselineStrategy as any).baseline_required).toBe(false);
+    const gp = variables.generationProfile as any;
+    expect(gp.hardening_options).toEqual({
+      include_benign_overlap_handling: false,
+      include_baseline_comparison: false,
+      include_triage_evidence_fields: false,
+      include_deception_confidence_logic: false,
+      include_threshold_rationale_comments: false,
+    });
+    expect(Object.values(gp.grounding_inputs).every((v) => v === true)).toBe(true);
+    expect(Object.keys(gp.grounding_inputs)).toHaveLength(7);
+    const h = variables.downstreamHandoff as any;
+    expect(h).toMatchObject({ open_in_monaco_editor: true, save_to_rule_hub: true, generate_opentide_yaml: true, append_to_workbench: false });
+    expect('auto_open_target_workbench' in h).toBe(false);
+  });
+
+  test('existing data is untouched: unexposed keys, other values and sections stay as on the server', () => {
+    const { variables } = fill(incomplete());
+    expect((variables.baselineStrategy as any).baseline_types).toEqual(['self_baseline']);
+    expect((variables.generationProfile as any).custom_section).toEqual({ n: 1 });
+    expect((variables.generationProfile as any).generation_mode).toBe('single_hardened_rule');
+    expect((variables.downstreamHandoff as any).extra_handoff).toBe('q');
+    expect((variables.downstreamHandoff as any).target_workbench_id).toBe('wb-1');
+    expect(Object.keys(variables).sort()).toEqual(['baselineStrategy', 'downstreamHandoff', 'generationProfile']);
+  });
+
+  test('explicit booleans are never reset, including false on a default-true field and true on a default-false field', () => {
+    const d = incomplete();
+    d.generationProfile = { ...d.generationProfile, grounding_inputs: { use_node_graph: false }, hardening_options: { include_baseline_comparison: true } };
+    d.downstreamHandoff = { ...d.downstreamHandoff, save_to_rule_hub: false };
+    const { variables } = fill(d);
+    const gp = variables.generationProfile as any;
+    expect(gp.grounding_inputs.use_node_graph).toBe(false);
+    expect(gp.hardening_options.include_baseline_comparison).toBe(true);
+    expect(gp.grounding_inputs.use_dimensions).toBe(true);
+    expect((variables.downstreamHandoff as any).save_to_rule_hub).toBe(false);
+  });
+
+  test('a null value counts as missing, a non-boolean value is left alone', () => {
+    const d = incomplete();
+    d.baselineStrategy = { baseline_required: null as any };
+    d.downstreamHandoff = { open_in_monaco_editor: 'yes' as any };
+    const { variables } = fill(d);
+    expect((variables.baselineStrategy as any).baseline_required).toBe(false);
+    expect((variables.downstreamHandoff as any).open_in_monaco_editor).toBe('yes');
+  });
+
+  test('a user edit wins over the fill, and the fill takes the toggled value', () => {
+    const { variables } = fill(incomplete(), { baselineRequired: true, groundingUseNodeGraph: false });
+    expect((variables.baselineStrategy as any).baseline_required).toBe(true);
+    expect((variables.generationProfile as any).grounding_inputs.use_node_graph).toBe(false);
+  });
+
+  test('fill does not hide a server-side conflict on an edited field', () => {
+    const base = incomplete();
+    const fresh = incomplete();
+    fresh.timeWindowLogic = { ...fresh.timeWindowLogic, detection_window: '7m' };
+    const values = { ...draftToFormValues(base), timeDetectionWindow: '10m' };
+    const r = buildDraftUpdate({ edited: new Set(['timeDetectionWindow']), values, base, fresh, fillMissingBooleans: true });
+    expect(r.conflicts).toEqual(['timeDetectionWindow']);
+  });
+
+  test('complete draft: nothing to fill', () => {
+    const d = incomplete();
+    d.baselineStrategy = { baseline_required: false };
+    d.generationProfile = { hardening_options: {}, grounding_inputs: {} };
+    d.downstreamHandoff = {};
+    const full = fill(d).variables;
+    const merged: DraftJsonSnapshot = { ...d, ...(full as any) };
+    expect(hasMissingRequiredBooleans(merged)).toBe(false);
+    expect(fill(merged).variables).toEqual({});
+  });
+
+  test('hasMissingRequiredBooleans reports incomplete and complete drafts', () => {
+    expect(hasMissingRequiredBooleans(incomplete())).toBe(true);
+    expect(hasMissingRequiredBooleans({})).toBe(true);
+  });
+
+  test('inputs are not mutated', () => {
+    const d = incomplete();
+    const snap = JSON.parse(JSON.stringify(d));
+    fill(d);
+    expect(d).toEqual(snap);
   });
 });

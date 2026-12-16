@@ -472,6 +472,11 @@ interface DetectionRuleEditorModalProps {
   onClose: () => void;
   playbookId?: string;
   standalone?: boolean;
+  /**
+   * Hide the "Commit to Repository" control. saveDetectionRule/saveAllDetectionRules accept autoCommit
+   * but do not act on it, so the control is a no-op; only the MVE caller opts out (default: unchanged).
+   */
+  hideAutoCommit?: boolean;
   onPublish?: (document: OpenTideRule, aiAttributions?: AIRuleAttribution[]) => Promise<void>;
   onLink?: (document: OpenTideRule, aiAttributions?: AIRuleAttribution[]) => Promise<void>;
   onDuplicate?: (document: OpenTideRule, aiAttributions?: AIRuleAttribution[]) => Promise<void>;
@@ -592,6 +597,7 @@ export const DetectionRuleEditorModal: React.FC<DetectionRuleEditorModalProps> =
   initialOpenTideRule,
   playbookData,
   standalone = false,
+  hideAutoCommit = false,
   onPublish,
   onLink,
   onDuplicate,
@@ -1718,14 +1724,14 @@ export const DetectionRuleEditorModal: React.FC<DetectionRuleEditorModalProps> =
             </div>
             <div className="flex items-center gap-2 flex-wrap justify-end">
               {/* Git commit option */}
-              {!standalone && <Checkbox
+              {!standalone && !hideAutoCommit && <Checkbox
                 checked={autoCommit}
                 onChange={(e) => setAutoCommit(e.target.checked)}
                 className="text-sm"
               >
                 Commit to Repository
               </Checkbox>}
-              {!standalone && autoCommit && (
+              {!standalone && !hideAutoCommit && autoCommit && (
                 <Input
                   placeholder="Commit message (optional)"
                   value={commitMessage}

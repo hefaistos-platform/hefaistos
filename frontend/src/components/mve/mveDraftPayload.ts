@@ -102,6 +102,38 @@ export const SECTION_FIELDS: FieldSpec[] = [
   f('handoffTargetWorkbenchId', 'downstreamHandoff', ['target_workbench_id'], 'nullableString'),
 ];
 
+/**
+ * Booleans the backend validator requires to be explicit (`isinstance(x, bool)`) from
+ * GENERATION_READY on: baseline_required, 5 hardening options, 7 grounding inputs and 4 handoff
+ * flags. auto_open_target_workbench is a UI preference, not validated, so it is not listed.
+ */
+export const REQUIRED_BOOLEAN_FIELDS: ReadonlySet<string> = new Set([
+  'baselineRequired',
+  'hardeningIncludeBenignOverlapHandling',
+  'hardeningIncludeBaselineComparison',
+  'hardeningIncludeTriageEvidenceFields',
+  'hardeningIncludeDeceptionConfidenceLogic',
+  'hardeningIncludeThresholdRationaleComments',
+  'groundingUseBehaviorObject',
+  'groundingUseDimensions',
+  'groundingUseMeasurementModel',
+  'groundingUseTimeWindowLogic',
+  'groundingUseBaselineStrategy',
+  'groundingUseContextRisk',
+  'groundingUseNodeGraph',
+  'handoffOpenInMonacoEditor',
+  'handoffSaveToRuleHub',
+  'handoffGenerateOpentideYaml',
+  'handoffAppendToWorkbench',
+]);
+
+const REQUIRED_BOOLEAN_SPECS = SECTION_FIELDS.filter((spec) => REQUIRED_BOOLEAN_FIELDS.has(spec.field));
+const isAbsent = (value: unknown) => value === undefined || value === null;
+
+/** True when a required boolean is absent (undefined/null). Non-boolean junk is not "absent". */
+export const hasMissingRequiredBooleans = (draft: DraftJsonSnapshot): boolean =>
+  REQUIRED_BOOLEAN_SPECS.some((spec) => isAbsent(getIn(((draft as JsonObject)[spec.section] as JsonObject) || {}, spec.path)));
+
 const SECTIONS: SectionName[] = [
   'behaviorObject',
   'dimensions',
@@ -236,8 +268,14 @@ export const buildDraftUpdate = (args: {
   values: JsonObject;
   base: DraftJsonSnapshot;
   fresh: DraftJsonSnapshot;
+  /**
+   * On an explicit Save, also persist required booleans that are absent on the server, using the
+   * value the form displays (the same value the form wrote before saves became edited-only).
+   * Only absent keys are added; explicit values, other keys and non-boolean values are left alone.
+   */
+  fillMissingBooleans?: boolean;
 }): DraftUpdate => {
-  const { edited, values, base, fresh } = args;
+  const { edited, values, base, fresh, fillMissingBooleans } = args;
   const variables: Record<string, unknown> = {};
   const conflicts: string[] = [];
 
@@ -277,6 +315,23 @@ export const buildDraftUpdate = (args: {
     });
     if (changed && !deepEqual(next, freshSection)) variables[section] = next;
   });
+
+  if (fillMissingBooleans) {
+    SECTIONS.forEach((section) => {
+      const specs = REQUIRED_BOOLEAN_SPECS.filter((spec) => spec.section === section && !edited.has(spec.field));
+      if (!specs.length) return;
+      const freshSection = (fresh as JsonObject)[section] || {};
+      const next = clone((variables[section] as JsonObject | undefined) ?? freshSection) as JsonObject;
+      let filled = false;
+      specs.forEach((spec) => {
+        if (!isAbsent(getIn(freshSection, spec.path))) return;
+        const shown = values[spec.field];
+        setIn(next, spec.path, isAbsent(shown) ? Boolean(spec.defaultTrue) : Boolean(shown));
+        filled = true;
+      });
+      if (filled) variables[section] = next;
+    });
+  }
 
   return { variables, conflicts };
 };

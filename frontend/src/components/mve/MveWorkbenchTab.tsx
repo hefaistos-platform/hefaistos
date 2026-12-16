@@ -20,7 +20,8 @@ import DetectionRuleEditorModal, { DetectionMode } from '../DetectionRuleEditorM
 import { TlpBadge } from '../ui/TlpBadge';
 import { TlpSelect } from '../ui/TlpSelect';
 import { ReviewWorkflow } from '../playbook/ReviewWorkflow';
-import { buildDraftUpdate, deepEqual, draftToFormValues } from './mveDraftPayload';
+import { buildDraftUpdate, deepEqual, draftToFormValues, hasMissingRequiredBooleans } from './mveDraftPayload';
+import { splitExportMessage } from './mveExportMessage';
 import { describeFeature, featureSelectOptions } from './mveFeatureOptions';
 import { buildNodeUpdate, isEditableNodeType, nodeToEditValues } from './mveNodeEdit';
 
@@ -631,7 +632,7 @@ type MveConstraintFormValues = {
   handoffTargetWorkbenchId?: string;
 };
 
-type ExportMode = 'SAVE' | 'PUSH_GIT' | 'APPEND_WORKBENCH';
+type ExportMode = 'PREVIEW' | 'SAVE' | 'PUSH_GIT' | 'APPEND_WORKBENCH';
 
 type AbstractionOption = {
   value: string;
@@ -727,9 +728,13 @@ const MveWorkbenchTab: React.FC = () => {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [yamlPreview, setYamlPreview] = useState<string>('');
+  const [yamlFileName, setYamlFileName] = useState<string>('mve-preview.yaml');
+  const [yamlSummary, setYamlSummary] = useState<string>('');
+  const [yamlWarnings, setYamlWarnings] = useState<string[]>([]);
+  const [yamlIsPreview, setYamlIsPreview] = useState<boolean>(false);
   const [yamlOpen, setYamlOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
-  const [exportMode, setExportMode] = useState<ExportMode>('SAVE');
+  const [exportMode, setExportMode] = useState<ExportMode>('PREVIEW');
   const [addNodeOpen, setAddNodeOpen] = useState(false);
   const [constraintsForm] = Form.useForm<MveConstraintFormValues>();
   const [addNodeForm] = Form.useForm<AddNodeFormValues>();
@@ -1084,7 +1089,8 @@ const MveWorkbenchTab: React.FC = () => {
       Object.keys(values).forEach((name) => {
         if (constraintsForm.isFieldTouched(name as any) && !deepEqual(values[name], snapshot[name])) edited.add(name);
       });
-      if (!edited.size) {
+      const draftBase = loadedDraftRef.current;
+      if (!edited.size && !(draftBase && hasMissingRequiredBooleans(draftBase))) {
         message.info('No changes to save.');
         return;
       }
@@ -1103,7 +1109,9 @@ const MveWorkbenchTab: React.FC = () => {
         message.info('EXPORTED MVE draft is immutable. Continue editing in Workbench.');
         return;
       }
-      const { variables, conflicts } = buildDraftUpdate({ edited, values, base: loadedDraftRef.current || fresh, fresh });
+      // fillMissingBooleans: drafts saved before edited-only saves lack the explicit booleans that
+      // GENERATION_READY validation requires; persist the displayed value for absent keys only.
+      const { variables, conflicts } = buildDraftUpdate({ edited, values, base: draftBase || fresh, fresh, fillMissingBooleans: true });
       if (conflicts.length) {
         message.error(`Not saved: ${conflicts.join(', ')} changed on the server since you opened this draft. Reload the draft and re-apply your edit.`);
         return;
@@ -1467,7 +1475,7 @@ const MveWorkbenchTab: React.FC = () => {
       message.info('This MVE draft is already EXPORTED. Continue export/deploy from Workbench.');
       return;
     }
-    setExportMode('SAVE');
+    setExportMode('PREVIEW');
     exportForm.setFieldsValue({
       repositoryId: undefined,
       branch: 'main',
@@ -1512,7 +1520,8 @@ const MveWorkbenchTab: React.FC = () => {
       const payload = result.data?.exportMveOpenTideYaml;
       if (!payload?.success) {
         if (payload?.validationErrors?.length) {
-          message.error(`Export blocked: ${payload.validationErrors[0]?.message || 'draft is incomplete'}`);
+          const reasons = payload.validationErrors.map((item: any) => item?.message || 'draft is incomplete');
+          message.error(`${exportMode === 'PREVIEW' ? 'Preview' : 'Export'} blocked: ${reasons.join(' | ')}`);
         } else {
           message.error(payload?.message || 'Export failed.');
         }
@@ -1528,11 +1537,22 @@ const MveWorkbenchTab: React.FC = () => {
         window.open(payload.url, '_blank', 'noopener,noreferrer');
       }
 
+      const { summary, warnings } = splitExportMessage(payload.message);
       setYamlPreview(yamlText);
+      setYamlFileName(generatedName);
+      setYamlSummary(summary);
+      setYamlWarnings(warnings);
+      setYamlIsPreview(exportMode === 'PREVIEW');
       setYamlOpen(true);
       setExportOpen(false);
-      await Promise.all([refetchSelectedDraft(), refetchDrafts()]);
-      message.success(payload.message || 'Export completed.');
+      if (exportMode !== 'PREVIEW') {
+        // PREVIEW changes nothing on the server, so there is nothing to refresh.
+        await Promise.all([refetchSelectedDraft(), refetchDrafts()]);
+      }
+      message.success(summary || 'Export completed.');
+      if (warnings.length) {
+        message.warning(`${warnings.length} export warning${warnings.length === 1 ? '' : 's'}: ${warnings.join(' | ')}`, 8);
+      }
     } catch (error: any) {
       if (error?.errorFields) return;
       message.error(error?.message || 'Export failed.');
@@ -2323,7 +2343,15 @@ const MveWorkbenchTab: React.FC = () => {
         open={exportOpen}
         onCancel={() => setExportOpen(false)}
         onOk={handleExportAction}
-        okText={exportMode === 'SAVE' ? 'Download' : exportMode === 'PUSH_GIT' ? 'Push' : 'Append'}
+        okText={
+          exportMode === 'PREVIEW'
+            ? 'Preview YAML'
+            : exportMode === 'SAVE'
+            ? 'Download and mark EXPORTED'
+            : exportMode === 'PUSH_GIT'
+            ? 'Push and mark EXPORTED'
+            : 'Append and mark EXPORTED'
+        }
         okButtonProps={{ loading: exportingYaml }}
         width={760}
       >
@@ -2332,9 +2360,10 @@ const MveWorkbenchTab: React.FC = () => {
             value={exportMode}
             onChange={(event) => setExportMode(event.target.value as ExportMode)}
             options={[
-              { label: 'Save to PC', value: 'SAVE' },
-              { label: 'Push to Git', value: 'PUSH_GIT' },
-              { label: 'Append to Workbench', value: 'APPEND_WORKBENCH' },
+              { label: 'Preview (no changes)', value: 'PREVIEW' },
+              { label: 'Save to PC (final export)', value: 'SAVE' },
+              { label: 'Push to Git (final export)', value: 'PUSH_GIT' },
+              { label: 'Append to Workbench (final export)', value: 'APPEND_WORKBENCH' },
             ]}
             optionType="button"
             buttonStyle="solid"
@@ -2400,28 +2429,36 @@ const MveWorkbenchTab: React.FC = () => {
             )}
           </Form>
 
-          {exportMode === 'SAVE' && (
+          {exportMode === 'PREVIEW' && (
             <Alert
               type="info"
               showIcon
-              message="Save to PC"
-              description="Generates OpenTide YAML and downloads it directly to your machine."
+              message="Preview"
+              description="Generates the OpenTide YAML for review. Nothing is saved, pushed or appended and the draft stays editable. You can download a copy of the preview afterwards."
+            />
+          )}
+          {exportMode === 'SAVE' && (
+            <Alert
+              type="warning"
+              showIcon
+              message="Save to PC is a final export"
+              description="Generates OpenTide YAML, downloads it, and marks this draft EXPORTED (immutable). Use Preview first to review or download a copy without changing the draft."
             />
           )}
           {exportMode === 'PUSH_GIT' && (
             <Alert
-              type="info"
+              type="warning"
               showIcon
-              message="Push to Git"
-              description="Pushes generated YAML to the selected configured repository."
+              message="Push to Git is a final export"
+              description="Pushes generated YAML to the selected configured repository and marks this draft EXPORTED (immutable)."
             />
           )}
           {exportMode === 'APPEND_WORKBENCH' && (
             <Alert
-              type="info"
+              type="warning"
               showIcon
-              message="Append to Workbench"
-              description="Appends this velocity chain to the target Workbench OpenTide YAML under mve_velocity_detections."
+              message="Append to Workbench is a final export"
+              description="Appends this velocity chain to the target Workbench OpenTide YAML under mve_velocity_detections and marks this draft EXPORTED (immutable)."
             />
           )}
         </Space>
@@ -2436,12 +2473,37 @@ const MveWorkbenchTab: React.FC = () => {
           <Button key="copy" onClick={() => navigator.clipboard.writeText(yamlPreview || '')}>
             Copy YAML
           </Button>,
+          yamlIsPreview ? (
+            // client-side only: does not call the export mutation, so the draft is not touched
+            <Button key="download-preview" onClick={() => downloadYamlToPc(yamlPreview || '', yamlFileName)}>
+              Download preview copy
+            </Button>
+          ) : null,
           <Button key="close" type="primary" onClick={() => setYamlOpen(false)}>
             Close
           </Button>,
         ]}
       >
-        <Input.TextArea value={yamlPreview} rows={24} readOnly style={{ fontFamily: 'monospace' }} />
+        <Space direction="vertical" style={{ width: '100%' }}>
+          {yamlSummary ? (
+            <Alert type={yamlIsPreview ? 'info' : 'success'} showIcon message={yamlSummary} />
+          ) : null}
+          {yamlWarnings.length > 0 && (
+            <Alert
+              type="warning"
+              showIcon
+              message="Export warnings"
+              description={
+                <ul style={{ margin: 0, paddingLeft: 18 }}>
+                  {yamlWarnings.map((warning) => (
+                    <li key={warning}>{warning}</li>
+                  ))}
+                </ul>
+              }
+            />
+          )}
+          <Input.TextArea value={yamlPreview} rows={24} readOnly style={{ fontFamily: 'monospace' }} />
+        </Space>
       </Modal>
 
       <DetectionRuleEditorModal
@@ -2452,6 +2514,7 @@ const MveWorkbenchTab: React.FC = () => {
         initialAiAttributions={generatedArtifactId ? [{ outputFormat: generatedFormat, generationArtifactId: generatedArtifactId }] : undefined}
         initialFormat={(generatedFormat as any) || 'KQL'}
         initialMode={'ai' as DetectionMode}
+        hideAutoCommit
         onSave={async (rule: string, format: string) => {
           setGeneratedRule(rule);
           setGeneratedFormat(format);
