@@ -183,6 +183,64 @@ def _assert_mve_draft_editable(draft: MveDraft) -> None:
         raise Exception(_MVE_EXPORTED_IMMUTABLE_MESSAGE)
 
 
+def _mve_atomic(func):
+    """Run a mutation body in one transaction so the draft-row lock it takes is held until commit.
+
+    Only for mutations that make no provider, Git or network call.
+    """
+    import functools
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        with transaction.atomic():
+            return func(*args, **kwargs)
+
+    return wrapper
+
+
+def _lock_mve_draft(draft_id, organization) -> MveDraft | None:
+    """Lock the draft row (``SELECT ... FOR UPDATE``); caller must be inside ``transaction.atomic``.
+
+    Every writer of draft/node/edge content and every final export serializes on this one row, so an
+    export compiles a state no edit can interleave with, and an edit can never land after the
+    EXPORTED claim. (SQLite ignores the lock; PostgreSQL enforces it.)
+    """
+    return MveDraft.objects.select_for_update().filter(id=draft_id, organization=organization).first()
+
+
+def _lock_mve_node(node_id, organization) -> MveNode | None:
+    """Resolve a node, lock its draft row, then re-read the node so the returned copy is fresh."""
+    draft_id = MveNode.objects.filter(id=node_id, draft__organization=organization).values_list('draft_id', flat=True).first()
+    if draft_id is None or _lock_mve_draft(draft_id, organization) is None:
+        return None
+    return MveNode.objects.select_related('draft').filter(id=node_id, draft__organization=organization).first()
+
+
+def _lock_mve_edge(edge_id, organization) -> MveEdge | None:
+    draft_id = MveEdge.objects.filter(id=edge_id, draft__organization=organization).values_list('draft_id', flat=True).first()
+    if draft_id is None or _lock_mve_draft(draft_id, organization) is None:
+        return None
+    return MveEdge.objects.select_related('draft').filter(id=edge_id, draft__organization=organization).first()
+
+
+def _touch_mve_draft(draft_id) -> None:
+    """Bump the draft's ``updated_at`` after a node/edge content write.
+
+    Node and edge writes do not save the draft row, yet they change what validation and export see.
+    The bump lets the validation worker, generation and optimistic UI preconditions detect it.
+    """
+    MveDraft.objects.filter(pk=draft_id).update(updated_at=timezone.now())
+
+
+_MVE_STALE_MESSAGE = "This {what} changed since you loaded it. Reload and re-apply your edit."
+
+
+def _assert_mve_not_stale(instance, expected_updated_at, what: str) -> None:
+    """Optional optimistic precondition: refuse the edit if ``updated_at`` moved. None = no check."""
+    if expected_updated_at is not None and instance.updated_at != expected_updated_at:
+        raise Exception(_MVE_STALE_MESSAGE.format(what=what))
+
+
 def _validate_mve_node_content(node_type: str, node_config) -> None:
     """Content validation for FEATURE/BASELINE/CONTEXT/DECEPTION/DECISION node_config.
 
@@ -6124,11 +6182,16 @@ class UpdateMveDraft(graphene.Mutation):
         context_risk = GenericScalar(required=False)
         generation_profile = GenericScalar(required=False)
         downstream_handoff = GenericScalar(required=False)
+        expected_updated_at = graphene.DateTime(
+            required=False,
+            description="Optional optimistic precondition: refuse the edit if the draft changed after this timestamp.",
+        )
 
     mve_draft = graphene.Field(MveDraftType)
 
     @staticmethod
     @role_required([Roles.ADMIN, Roles.ANALYST])
+    @_mve_atomic
     def mutate(
         root,
         info,
@@ -6148,13 +6211,15 @@ class UpdateMveDraft(graphene.Mutation):
         context_risk=None,
         generation_profile=None,
         downstream_handoff=None,
+        expected_updated_at=None,
     ):
         user = info.context.user
         if user.is_anonymous:
             raise Exception("Authentication required")
-        draft = MveDraft.objects.filter(id=draft_id, organization=user.organization).first()
+        draft = _lock_mve_draft(draft_id, user.organization)
         if not draft:
             raise Exception("MVE draft not found")
+        _assert_mve_not_stale(draft, expected_updated_at, 'draft')
 
         requested_status = status.strip().upper() if status is not None else None
         if draft.status == MveDraft.DraftStatus.EXPORTED:
@@ -6268,6 +6333,7 @@ class AddMveNode(graphene.Mutation):
 
     @staticmethod
     @role_required([Roles.ADMIN, Roles.ANALYST])
+    @_mve_atomic
     def mutate(
         root,
         info,
@@ -6288,7 +6354,7 @@ class AddMveNode(graphene.Mutation):
         user = info.context.user
         if user.is_anonymous:
             raise Exception("Authentication required")
-        draft = MveDraft.objects.filter(id=draft_id, organization=user.organization).first()
+        draft = _lock_mve_draft(draft_id, user.organization)
         if not draft:
             raise Exception("MVE draft not found")
 
@@ -6343,6 +6409,7 @@ class AddMveNode(graphene.Mutation):
             position_x=float(position_x if position_x is not None else 120.0),
             position_y=float(position_y if position_y is not None else 120.0),
         )
+        _touch_mve_draft(draft.id)
         return AddMveNode(node=node)
 
 
@@ -6360,11 +6427,16 @@ class UpdateMveNode(graphene.Mutation):
         node_config = GenericScalar(required=False)
         position_x = graphene.Float(required=False)
         position_y = graphene.Float(required=False)
+        expected_updated_at = graphene.DateTime(
+            required=False,
+            description="Optional optimistic precondition: refuse the edit if the node changed after this timestamp.",
+        )
 
     node = graphene.Field(MveNodeType)
 
     @staticmethod
     @role_required([Roles.ADMIN, Roles.ANALYST])
+    @_mve_atomic
     def mutate(
         root,
         info,
@@ -6380,16 +6452,15 @@ class UpdateMveNode(graphene.Mutation):
         node_config=None,
         position_x=None,
         position_y=None,
+        expected_updated_at=None,
     ):
         user = info.context.user
         if user.is_anonymous:
             raise Exception("Authentication required")
-        node = MveNode.objects.select_related('draft').filter(
-            id=node_id,
-            draft__organization=user.organization,
-        ).first()
+        node = _lock_mve_node(node_id, user.organization)
         if not node:
             raise Exception("MVE node not found")
+        _assert_mve_not_stale(node, expected_updated_at, 'node')
 
         # A position-only save never changes exported content, so it stays allowed on an
         # EXPORTED draft and on legacy nodes whose stored config is incomplete.
@@ -6461,6 +6532,8 @@ class UpdateMveNode(graphene.Mutation):
                 raise Exception("RULE node requires detection rule")
 
         node.save()
+        if content_change_requested:
+            _touch_mve_draft(node.draft_id)
         return UpdateMveNode(node=node)
 
 
@@ -6472,15 +6545,17 @@ class DeleteMveNode(graphene.Mutation):
 
     @staticmethod
     @role_required([Roles.ADMIN, Roles.ANALYST])
+    @_mve_atomic
     def mutate(root, info, node_id):
         user = info.context.user
         if user.is_anonymous:
             raise Exception("Authentication required")
-        node = MveNode.objects.select_related('draft').filter(id=node_id, draft__organization=user.organization).first()
+        node = _lock_mve_node(node_id, user.organization)
         if not node:
             raise Exception("MVE node not found")
         _assert_mve_draft_editable(node.draft)
         node.delete()
+        _touch_mve_draft(node.draft_id)
         return DeleteMveNode(ok=True)
 
 
@@ -6494,11 +6569,12 @@ class AddMveEdge(graphene.Mutation):
 
     @staticmethod
     @role_required([Roles.ADMIN, Roles.ANALYST])
+    @_mve_atomic
     def mutate(root, info, draft_id, source_node_id, target_node_id):
         user = info.context.user
         if user.is_anonymous:
             raise Exception("Authentication required")
-        draft = MveDraft.objects.filter(id=draft_id, organization=user.organization).first()
+        draft = _lock_mve_draft(draft_id, user.organization)
         if not draft:
             raise Exception("MVE draft not found")
         _assert_mve_draft_editable(draft)
@@ -6510,11 +6586,13 @@ class AddMveEdge(graphene.Mutation):
         if not source_node or not target_node:
             raise Exception("Both nodes must belong to the same draft")
 
-        edge, _ = MveEdge.objects.get_or_create(
+        edge, created = MveEdge.objects.get_or_create(
             draft=draft,
             source_node=source_node,
             target_node=target_node,
         )
+        if created:
+            _touch_mve_draft(draft.id)
         return AddMveEdge(edge=edge)
 
 
@@ -6526,15 +6604,17 @@ class DeleteMveEdge(graphene.Mutation):
 
     @staticmethod
     @role_required([Roles.ADMIN, Roles.ANALYST])
+    @_mve_atomic
     def mutate(root, info, edge_id):
         user = info.context.user
         if user.is_anonymous:
             raise Exception("Authentication required")
-        edge = MveEdge.objects.select_related('draft').filter(id=edge_id, draft__organization=user.organization).first()
+        edge = _lock_mve_edge(edge_id, user.organization)
         if not edge:
             raise Exception("MVE edge not found")
         _assert_mve_draft_editable(edge.draft)
         edge.delete()
+        _touch_mve_draft(edge.draft_id)
         return DeleteMveEdge(ok=True)
 
 
@@ -6651,168 +6731,203 @@ class ExportMveOpenTideYaml(graphene.Mutation):
         user = info.context.user
         if user.is_anonymous:
             raise Exception("Authentication required")
-        draft = MveDraft.objects.filter(id=draft_id, organization=user.organization).first()
-        if not draft:
-            raise Exception("MVE draft not found")
-        if draft.nodes.count() == 0:
-            raise Exception("Cannot export an empty MVE draft")
-
-        validation_errors = _validate_mve_draft_instance(draft, stage='GENERATION_READY')
-        if validation_errors:
-            return ExportMveOpenTideYaml(
-                success=False,
-                message='MVE draft is not generation-ready for export.',
-                yaml_text='',
-                mve_draft=draft,
-                url=None,
-                generated_file_name=None,
-                validation_errors=validation_errors,
-            )
 
         normalized_mode = str(mode or 'SAVE').strip().upper()
         valid_modes = {'PREVIEW', 'SAVE', 'PUSH_GIT', 'APPEND_WORKBENCH'}
         if normalized_mode not in valid_modes:
             raise Exception(f"Invalid mode. Allowed values: {', '.join(sorted(valid_modes))}")
 
-        # Known-lossy or unconfirmed-meaning configurations are refused before any
-        # download, Git, append or lifecycle write (including PREVIEW).
-        preflight_errors, preflight_warnings = collect_export_preflight(draft)
-        if preflight_errors:
+        def refuse(draft, message, errors):
             return ExportMveOpenTideYaml(
-                success=False,
-                message='MVE draft cannot be exported as VelocityDetection YAML without losing information. Nothing was written.',
-                yaml_text='',
+                success=False, message=message, yaml_text='', mve_draft=draft, url=None,
+                generated_file_name=None, validation_errors=errors,
+            )
+
+        def evaluate(draft):
+            """Read-only gate shared by PREVIEW and final export. Returns (refusal|None, warning_suffix)."""
+            if draft.nodes.count() == 0:
+                raise Exception("Cannot export an empty MVE draft")
+            validation_errors = _validate_mve_draft_instance(draft, stage='GENERATION_READY')
+            if validation_errors:
+                return refuse(draft, 'MVE draft is not generation-ready for export.', validation_errors), ''
+            # Known-lossy, unconfirmed-meaning or ambiguous-timing configurations are refused before any
+            # download, Git, append or lifecycle write (including PREVIEW, which reports the same errors).
+            preflight_errors, preflight_warnings = collect_export_preflight(draft)
+            if preflight_errors:
+                return refuse(
+                    draft,
+                    'MVE draft cannot be exported as VelocityDetection YAML without losing information. Nothing was written.',
+                    preflight_errors,
+                ), ''
+            return None, ''.join(f"\n- {w['path']}: {w['message']}" for w in preflight_warnings)
+
+        def result_for(draft, payload, yaml_text, warning_suffix, delivery_url):
+            velocity_id = ((payload.get('metadata') or {}).get('id') or f"MVE-{draft.id}").strip()
+            mode_label = {
+                'PREVIEW': 'YAML preview (nothing saved, draft unchanged)',
+                'SAVE': 'YAML generated',
+                'PUSH_GIT': 'YAML pushed to repository',
+                'APPEND_WORKBENCH': 'Velocity detection appended to Workbench YAML',
+            }[normalized_mode]
+            return ExportMveOpenTideYaml(
+                success=True,
+                message=mode_label + (f"\nWarnings:{warning_suffix}" if warning_suffix else ''),
+                yaml_text=yaml_text,
                 mve_draft=draft,
-                url=None,
-                generated_file_name=None,
-                validation_errors=preflight_errors,
+                url=delivery_url,
+                generated_file_name=f"{velocity_id}.yaml",
+                validation_errors=[],
             )
-        warning_suffix = ''.join(f"\n- {w['path']}: {w['message']}" for w in preflight_warnings)
 
-        payload = compile_velocity_detection(draft)
-        yaml_text = dump_velocity_detection_yaml(draft)
-        velocity_id = ((payload.get('metadata') or {}).get('id') or f"MVE-{draft.id}").strip()
-        generated_file_name = f"{velocity_id}.yaml"
-        delivery_url = None
+        if normalized_mode == 'PREVIEW':
+            # Read-only: no lock, no write. Reflects the draft as of this read.
+            draft = MveDraft.objects.filter(id=draft_id, organization=user.organization).first()
+            if not draft:
+                raise Exception("MVE draft not found")
+            refusal, warning_suffix = evaluate(draft)
+            if refusal:
+                return refusal
+            return result_for(draft, compile_velocity_detection(draft), dump_velocity_detection_yaml(draft),
+                              warning_suffix, None)
 
-        if normalized_mode == 'PUSH_GIT':
-            repo_pk = _coerce_int_pk(repository_id, "repository")
-            if repo_pk is None:
-                raise Exception("repositoryId is required for PUSH_GIT mode")
-            try:
-                repo = RuleRepository.objects.get(pk=repo_pk, organization=user.organization)
-            except RuleRepository.DoesNotExist as exc:
-                raise Exception("Configured repository not found") from exc
-            if not repo.git_url:
-                raise Exception("Repository has no git URL configured")
-            if not repo.token:
-                raise Exception("Repository has no access token configured")
+        push = None
+        # One transaction under the draft-row lock: validate, compile and claim EXPORTED against the
+        # exact state no concurrent edit can interleave with. Nothing slow runs inside it.
+        with transaction.atomic():
+            draft = _lock_mve_draft(draft_id, user.organization)
+            if not draft:
+                raise Exception("MVE draft not found")
+            refusal, warning_suffix = evaluate(draft)
+            if refusal:
+                return refusal
 
-            target_branch = (branch or 'main').strip() or 'main'
-            target_path = (file_path or '').strip()
-            if not target_path:
-                target_path = posixpath.join('Objects', 'Velocity Detections', generated_file_name)
-            target_path = target_path.strip('/')
-            if not target_path.lower().endswith('.yaml'):
-                target_path = f"{target_path}.yaml"
+            payload = compile_velocity_detection(draft)
+            yaml_text = dump_velocity_detection_yaml(draft)
+            velocity_id = ((payload.get('metadata') or {}).get('id') or f"MVE-{draft.id}").strip()
+            generated_file_name = f"{velocity_id}.yaml"
+            delivery_url = None
 
-            commit_title = (
-                (commit_message or '').strip()
-                or f"Publish MVE VelocityDetection: {draft.name}"
-            )
-            _, client = create_repository_commit(
-                repo_url=repo.git_url,
-                token=repo.token,
-                branch=target_branch,
-                files={target_path: yaml_text},
-                commit_message=commit_title,
-                provider=repo.provider,
-                api_base_url=repo.api_base_url,
-                verify_ssl=bool(getattr(repo, 'verify_ssl', True)),
-            )
-            delivery_url = client.file_web_url(target_branch, target_path)
-
-        if normalized_mode == 'APPEND_WORKBENCH':
-            if not target_graph_id:
-                raise Exception("targetGraphId is required for APPEND_WORKBENCH mode")
-            target_graph = PlaybookGraph.objects.filter(
-                id=target_graph_id,
-                organization=user.organization,
-                author=user,
-                status=DetectionPlaybook.PlaybookStatus.DEPLOYED,
-            ).first()
-            if not target_graph:
-                raise Exception(
-                    "Target Workbench must exist, be authored by you, and be in DEPLOYED status"
-                )
-
-            draft_tlp = normalize_tlp(draft.tlp_classification)
-            target_tlp = normalize_tlp(target_graph.tlp_classification)
-            if draft_tlp != target_tlp:
-                raise Exception(
-                    f"TLP mismatch: MVE is TLP:{draft_tlp}, Workbench is TLP:{target_tlp}. "
-                    "Set matching classifications before appending."
-                )
-
-            existing_doc = target_graph.opentide_yaml
-            if isinstance(existing_doc, str):
+            if normalized_mode == 'PUSH_GIT':
+                repo_pk = _coerce_int_pk(repository_id, "repository")
+                if repo_pk is None:
+                    raise Exception("repositoryId is required for PUSH_GIT mode")
                 try:
-                    existing_doc = json.loads(existing_doc)
-                except Exception:
+                    repo = RuleRepository.objects.get(pk=repo_pk, organization=user.organization)
+                except RuleRepository.DoesNotExist as exc:
+                    raise Exception("Configured repository not found") from exc
+                if not repo.git_url:
+                    raise Exception("Repository has no git URL configured")
+                if not repo.token:
+                    raise Exception("Repository has no access token configured")
+
+                target_branch = (branch or 'main').strip() or 'main'
+                target_path = (file_path or '').strip()
+                if not target_path:
+                    target_path = posixpath.join('Objects', 'Velocity Detections', generated_file_name)
+                target_path = target_path.strip('/')
+                if not target_path.lower().endswith('.yaml'):
+                    target_path = f"{target_path}.yaml"
+
+                push = {
+                    'repo_url': repo.git_url,
+                    'token': repo.token,
+                    'branch': target_branch,
+                    'files': {target_path: yaml_text},
+                    'commit_message': (
+                        (commit_message or '').strip()
+                        or f"Publish MVE VelocityDetection: {draft.name}"
+                    ),
+                    'provider': repo.provider,
+                    'api_base_url': repo.api_base_url,
+                    'verify_ssl': bool(getattr(repo, 'verify_ssl', True)),
+                    'path': target_path,
+                }
+
+            if normalized_mode == 'APPEND_WORKBENCH':
+                if not target_graph_id:
+                    raise Exception("targetGraphId is required for APPEND_WORKBENCH mode")
+                target_graph = PlaybookGraph.objects.select_for_update().filter(
+                    id=target_graph_id,
+                    organization=user.organization,
+                    author=user,
+                    status=DetectionPlaybook.PlaybookStatus.DEPLOYED,
+                ).first()
+                if not target_graph:
+                    raise Exception(
+                        "Target Workbench must exist, be authored by you, and be in DEPLOYED status"
+                    )
+
+                draft_tlp = normalize_tlp(draft.tlp_classification)
+                target_tlp = normalize_tlp(target_graph.tlp_classification)
+                if draft_tlp != target_tlp:
+                    raise Exception(
+                        f"TLP mismatch: MVE is TLP:{draft_tlp}, Workbench is TLP:{target_tlp}. "
+                        "Set matching classifications before appending."
+                    )
+
+                existing_doc = target_graph.opentide_yaml
+                if isinstance(existing_doc, str):
+                    try:
+                        existing_doc = json.loads(existing_doc)
+                    except Exception:
+                        existing_doc = {}
+                if not isinstance(existing_doc, dict):
                     existing_doc = {}
-            if not isinstance(existing_doc, dict):
-                existing_doc = {}
 
-            chains = existing_doc.get('mve_velocity_detections')
-            if not isinstance(chains, list):
-                chains = []
+                chains = existing_doc.get('mve_velocity_detections')
+                if not isinstance(chains, list):
+                    chains = []
 
-            new_id = (payload.get('metadata') or {}).get('id')
-            replaced = False
-            if new_id:
-                updated_chains = []
-                for chain in chains:
-                    chain_id = ''
-                    if isinstance(chain, dict):
-                        chain_id = str((chain.get('metadata') or {}).get('id') or '')
-                    if chain_id and chain_id == new_id:
-                        updated_chains.append(payload)
-                        replaced = True
-                    else:
-                        updated_chains.append(chain)
-                chains = updated_chains
-            if not replaced:
-                chains.append(payload)
+                new_id = (payload.get('metadata') or {}).get('id')
+                replaced = False
+                if new_id:
+                    updated_chains = []
+                    for chain in chains:
+                        chain_id = ''
+                        if isinstance(chain, dict):
+                            chain_id = str((chain.get('metadata') or {}).get('id') or '')
+                        if chain_id and chain_id == new_id:
+                            updated_chains.append(payload)
+                            replaced = True
+                        else:
+                            updated_chains.append(chain)
+                    chains = updated_chains
+                if not replaced:
+                    chains.append(payload)
 
-            existing_doc['mve_velocity_detections'] = chains
-            target_graph.opentide_yaml = existing_doc
-            target_graph.save(update_fields=['opentide_yaml', 'updated_at'])
-            ActivityLog.objects.create(
-                playbook=target_graph,
-                user=user,
-                action="MVE_APPENDED",
-                details=f"Appended VelocityDetection payload {velocity_id}",
-            )
+                existing_doc['mve_velocity_detections'] = chains
+                target_graph.opentide_yaml = existing_doc
+                target_graph.save(update_fields=['opentide_yaml', 'updated_at'])
+                ActivityLog.objects.create(
+                    playbook=target_graph,
+                    user=user,
+                    action="MVE_APPENDED",
+                    details=f"Appended VelocityDetection payload {velocity_id}",
+                )
 
-        if normalized_mode != 'PREVIEW':
+            prior_status = draft.status
             draft.status = MveDraft.DraftStatus.EXPORTED
             draft.save(update_fields=['status', 'updated_at'])
+            claimed_updated_at = draft.updated_at
 
-        mode_label = {
-            'PREVIEW': 'YAML preview (nothing saved, draft unchanged)',
-            'SAVE': 'YAML generated',
-            'PUSH_GIT': 'YAML pushed to repository',
-            'APPEND_WORKBENCH': 'Velocity detection appended to Workbench YAML',
-        }[normalized_mode]
-        return ExportMveOpenTideYaml(
-            success=True,
-            message=mode_label + (f"\nWarnings:{warning_suffix}" if warning_suffix else ''),
-            yaml_text=yaml_text,
-            mve_draft=draft,
-            url=delivery_url,
-            generated_file_name=generated_file_name,
-            validation_errors=[],
-        )
+        if push is not None:
+            # The Git call runs with no transaction and no row lock. The draft is already EXPORTED
+            # (immutable), so the pushed bytes are exactly the frozen content. If the push fails, release
+            # the claim only if it is still ours; a crash between commit and push leaves the draft
+            # EXPORTED without a commit, and re-running PUSH_GIT (allowed on EXPORTED) republishes the
+            # same deterministic YAML. Git itself cannot be rolled back or locked from here.
+            path = push.pop('path')
+            try:
+                _, client = create_repository_commit(**push)
+                delivery_url = client.file_web_url(push['branch'], path)
+            except BaseException:
+                if prior_status != MveDraft.DraftStatus.EXPORTED:
+                    MveDraft.objects.filter(
+                        pk=draft.pk, status=MveDraft.DraftStatus.EXPORTED, updated_at=claimed_updated_at,
+                    ).update(status=prior_status, updated_at=timezone.now())
+                raise
+
+        return result_for(draft, payload, yaml_text, warning_suffix, delivery_url)
 
 
 class CreateWorkbenchFromMve(graphene.Mutation):
@@ -6859,6 +6974,22 @@ class CreateWorkbenchFromMve(graphene.Mutation):
             if enrich_warning:
                 warnings.append(enrich_warning)
 
+        # Context is built (and optionally AI-enriched, a provider call) with no lock held. The lock is
+        # taken only for the final create + EXPORTED claim, and only if the draft is unchanged since the read.
+        snapshot_updated_at = draft.updated_at
+        snapshot_status = draft.status
+
+        with transaction.atomic():
+            locked = _lock_mve_draft(draft_id, user.organization)
+            if not locked:
+                raise Exception("MVE draft not found")
+            if locked.updated_at != snapshot_updated_at or locked.status != snapshot_status:
+                raise Exception("MVE draft changed while the Workbench was being prepared. Nothing was created; retry.")
+            draft = locked
+            return CreateWorkbenchFromMve._create_locked(info, user, draft, technical_context, warnings, ai_provider_used)
+
+    @staticmethod
+    def _create_locked(info, user, draft, technical_context, warnings, ai_provider_used):
         graph = PlaybookGraph.objects.create(
             title=draft.name,
             organization=user.organization,
@@ -7117,9 +7248,18 @@ class GenerateMveDetectionRule(graphene.Mutation):
             )
 
         # Only advance the lifecycle; a VALIDATED or EXPORTED draft keeps its status.
+        # The provider call above ran without any lock, so the in-memory draft may be stale. One
+        # conditional UPDATE advances only if the row is still in the status and at the version this
+        # generation read; it can never overwrite a concurrent EXPORTED/VALIDATED status or edit.
         if draft.status in (MveDraft.DraftStatus.DRAFT, MveDraft.DraftStatus.MODELED):
-            draft.status = MveDraft.DraftStatus.GENERATION_READY
-            draft.save(update_fields=['status', 'updated_at'])
+            advanced = MveDraft.objects.filter(
+                pk=draft.pk,
+                status__in=[MveDraft.DraftStatus.DRAFT, MveDraft.DraftStatus.MODELED],
+                updated_at=draft.updated_at,
+            ).update(status=MveDraft.DraftStatus.GENERATION_READY, updated_at=timezone.now())
+            if not advanced:
+                warnings.append('The draft changed while the rule was being generated, so its status was not '
+                                'advanced. Review the draft; the generated text reflects the earlier version.')
         warnings.append('Generated text is unverified: generation does not test or validate the rule, and '
                         'free-text fields are passed on as written without any check of their meaning.')
 

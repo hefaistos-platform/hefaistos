@@ -27,6 +27,7 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "core.settings")
 if not django.conf.settings.configured:
     django.setup()
 
+from django.db import transaction  # noqa: E402
 from django.utils import timezone  # noqa: E402
 
 from ach.models import ACHAnalysis  # noqa: E402
@@ -147,6 +148,7 @@ def process_validation_run(run_id: str) -> None:
 
     try:
         draft = run.draft
+        snapshot_updated_at = draft.updated_at
         payload_errors = validate_mve_draft_payload(
             stage='GENERATION_READY',
             analytic_family=draft.analytic_family,
@@ -193,24 +195,39 @@ def process_validation_run(run_id: str) -> None:
             "blind_spots": [] if is_validated else ["No ADVOPS corpus overlap found for the modeled chain."],
         }
 
-        draft.is_advops_validated = is_validated
-        draft.validation_summary = summary
-        draft.last_validated_at = timezone.now()
-        if draft.status == MveDraft.DraftStatus.EXPORTED:
-            pass  # never downgrade an immutable exported draft
-        elif is_validated:
-            draft.status = MveDraft.DraftStatus.VALIDATED
-        elif draft.status == MveDraft.DraftStatus.DRAFT:
-            draft.status = MveDraft.DraftStatus.MODELED
-        draft.save(
-            update_fields=[
-                "is_advops_validated",
-                "validation_summary",
-                "last_validated_at",
-                "status",
-                "updated_at",
-            ]
-        )
+        # Matching above is slow and ran without any lock. Apply the result in one short transaction
+        # under the draft-row lock, against the row as it is now, never the snapshot read at the start.
+        # Writers of draft/node/edge content take the same lock and bump updated_at, so a changed
+        # updated_at means the content validated here is no longer the content on the row.
+        with transaction.atomic():
+            current = MveDraft.objects.select_for_update().filter(pk=draft.pk).first()
+            if current is None:
+                raise ValueError('Draft was deleted during validation; result discarded.')
+            if current.status == MveDraft.DraftStatus.EXPORTED:
+                # EXPORTED is immutable: never downgrade it and never annotate what was published.
+                summary["draft_not_updated"] = "Draft became EXPORTED; validation result recorded on the run only."
+            elif current.updated_at != snapshot_updated_at:
+                raise ValueError(
+                    'Draft changed during validation; result discarded because it describes earlier content. '
+                    'Start validation again.'
+                )
+            else:
+                current.is_advops_validated = is_validated
+                current.validation_summary = summary
+                current.last_validated_at = timezone.now()
+                if is_validated:
+                    current.status = MveDraft.DraftStatus.VALIDATED
+                elif current.status == MveDraft.DraftStatus.DRAFT:
+                    current.status = MveDraft.DraftStatus.MODELED
+                current.save(
+                    update_fields=[
+                        "is_advops_validated",
+                        "validation_summary",
+                        "last_validated_at",
+                        "status",
+                        "updated_at",
+                    ]
+                )
 
         run.status = MveValidationRun.RunStatus.COMPLETED
         run.result_data = summary
@@ -222,7 +239,7 @@ def process_validation_run(run_id: str) -> None:
             {
                 "run_id": str(run.id),
                 "draft_id": str(draft.id),
-                "validated": is_validated,
+                "validated": is_validated and not summary.get("draft_not_updated"),
                 "advops_match_count": len(advops_matches),
             },
         )

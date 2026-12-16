@@ -71,8 +71,16 @@ def check_nested_timing(time_window_logic: Any) -> list[dict[str, str]]:
     return out
 
 
-def check_span_conflicts(scalar_span_ms: Any, time_window_logic: Any) -> list[dict[str, str]]:
-    """Report (never resolve) disagreement between the scalar and nested span values."""
+def check_span_conflicts(scalar_span_ms: Any, time_window_logic: Any, *, strict: bool = False) -> list[dict[str, str]]:
+    """Report (never resolve) disagreement between the scalar and nested span values.
+
+    ``strict`` is for final export only: a published artifact carries the scalar as
+    ``max_total_span``, so cases where that value could differ from what the analyst authored
+    become errors instead of warnings (legacy default 800 vs a different nested span; legacy
+    default 800 with only an inter-step gap authored; gap larger than the scalar when there is no
+    nested span). Generation keeps ``strict=False``: its specification reports the conflict to
+    the model verbatim and never picks a side.
+    """
     out: list[dict[str, str]] = []
     twl = time_window_logic if isinstance(time_window_logic, dict) else {}
     scalar = parse_span_ms(scalar_span_ms)
@@ -87,7 +95,13 @@ def check_span_conflicts(scalar_span_ms: Any, time_window_logic: Any) -> list[di
     is_sequence = twl.get('window_type') == 'sequence_window'
 
     if scalar and nested_span and scalar != nested_span:
-        if scalar == LEGACY_DEFAULT_SPAN_MS:
+        if scalar == LEGACY_DEFAULT_SPAN_MS and strict:
+            out.append(_diag(
+                'max_total_span_ms', 'span_default_conflict',
+                f'Draft span field is {scalar} ms (the legacy default, not evidence of intent) and time_window_logic.max_total_span_ms is {nested_span} ms. '
+                'Export would publish max_total_span from the draft field, which may not be the bound you authored. '
+                'Set both to the intended value (or clear the draft field to a deliberate value) before export.'))
+        elif scalar == LEGACY_DEFAULT_SPAN_MS:
             out.append(_diag(
                 'max_total_span_ms', 'span_default_unconfirmed',
                 f'Draft span field is {scalar} ms (the legacy default) and time_window_logic.max_total_span_ms is {nested_span} ms. '
@@ -97,11 +111,21 @@ def check_span_conflicts(scalar_span_ms: Any, time_window_logic: Any) -> list[di
                 'max_total_span_ms', 'span_conflict',
                 f'Draft span field is {scalar} ms but time_window_logic.max_total_span_ms is {nested_span} ms. '
                 'Their equivalence is unconfirmed; make them equal or clear one before export.'))
+    elif is_sequence and strict and scalar == LEGACY_DEFAULT_SPAN_MS and not nested_span and nested_gap:
+        out.append(_diag(
+            'max_total_span_ms', 'span_default_gap_only',
+            f'Only an inter-step gap ({nested_gap} ms) is authored; the draft span is the legacy default 800 ms. '
+            'Export would publish max_total_span: 800ms, a whole-chain bound nobody authored. Author time_window_logic.max_total_span_ms '
+            'or set the draft span deliberately before export.'))
     elif is_sequence and scalar == LEGACY_DEFAULT_SPAN_MS and not nested_span:
         out.append(_diag(
             'max_total_span_ms', 'span_default_unconfirmed',
             'Draft span is the legacy default 800 ms and no nested span is set; it is exported as max_total_span without confirmation of intent.', 'warning'))
-    if is_sequence and nested_gap and not nested_span:
+    if strict and nested_gap and not nested_span and scalar and nested_gap > scalar:
+        out.append(_diag(
+            'time_window_logic.max_inter_step_gap_ms', 'invalid_combination',
+            f'max_inter_step_gap_ms ({nested_gap} ms) cannot exceed the exported max_total_span ({scalar} ms).'))
+    elif is_sequence and nested_gap and not nested_span and not (strict and scalar == LEGACY_DEFAULT_SPAN_MS):
         out.append(_diag(
             'time_window_logic.max_inter_step_gap_ms', 'gap_without_span',
             'Only an inter-step gap is set in the model; the exported max_total_span comes from the separate draft span field, not from the gap.', 'warning'))
@@ -143,5 +167,5 @@ def check_chain(nodes: list[dict[str, Any]], edges: list[dict[str, Any]] | None)
 def preflight(*, nodes: list[dict[str, Any]], edges: list[dict[str, Any]] | None,
               scalar_span_ms: Any, time_window_logic: Any) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     """Return (errors, warnings)."""
-    diags = check_chain(nodes, edges) + check_nested_timing(time_window_logic) + check_span_conflicts(scalar_span_ms, time_window_logic)
+    diags = check_chain(nodes, edges) + check_nested_timing(time_window_logic) + check_span_conflicts(scalar_span_ms, time_window_logic, strict=True)
     return ([d for d in diags if d['severity'] == 'error'], [d for d in diags if d['severity'] == 'warning'])

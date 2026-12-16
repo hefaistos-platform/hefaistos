@@ -231,8 +231,12 @@ def _run_generate_rule(task) -> dict:
         position=len(current_rule),
     )
     repair_attempts = 0
+    # The repair prompt carries only the rule text and validator issues, never the authored MVE detection
+    # specification, so a "repair" could silently change span/window/threshold semantics. Contexts that
+    # carry that specification are therefore never repaired; the invalid result stays advisory.
+    has_mve_spec = bool(isinstance(context, dict) and context.get('mve_detection_specification'))
     for attempt in range(1, AI_RULE_REPAIR_MAX_ATTEMPTS + 1):
-        if not gate_enabled:
+        if not gate_enabled or has_mve_spec:
             break
         if validation_result.get('is_valid'):
             break

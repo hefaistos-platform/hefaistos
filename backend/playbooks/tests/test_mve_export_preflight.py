@@ -101,9 +101,29 @@ def test_conflict_is_error_and_values_not_rewritten():
     assert twl['max_total_span_ms'] == 5000
 
 
-def test_legacy_default_800_is_not_treated_as_intent():
+def test_legacy_default_800_with_conflicting_nested_span_is_an_error_for_export():
     errors, warnings = run([node(1)], scalar=800, twl={**SEQ, 'max_total_span_ms': 5000})
-    assert errors == [] and codes(warnings) == ['span_default_unconfirmed']
+    assert codes(errors) == ['span_default_conflict'] and warnings == []
+    assert '800' in errors[0]['message'] and '5000' in errors[0]['message']
+
+
+def test_generation_helper_stays_warning_only_for_800_vs_nested():
+    # Generation reports (never picks) the conflict in its spec text; only export escalates.
+    diags = pf.check_span_conflicts(800, {**SEQ, 'max_total_span_ms': 5000})
+    assert [(d['code'], d['severity']) for d in diags] == [('span_default_unconfirmed', 'warning')]
+
+
+def test_default_800_with_gap_only_is_an_error_for_export():
+    errors, _ = run([node(1)], scalar=800, twl={**SEQ, 'max_inter_step_gap_ms': 500})
+    assert codes(errors) == ['span_default_gap_only']
+    # the same shape with a non-default scalar remains a warning (analyst set that scalar)
+    errors, warnings = run([node(1)], scalar=3000, twl={**SEQ, 'max_inter_step_gap_ms': 500})
+    assert errors == [] and codes(warnings) == ['gap_without_span']
+
+
+def test_gap_larger_than_scalar_without_nested_span_is_an_error():
+    errors, _ = run([node(1)], scalar=3000, twl={**SEQ, 'max_inter_step_gap_ms': 4000})
+    assert 'invalid_combination' in codes(errors)
 
 
 def test_legacy_default_800_alone_warns_in_sequence_window():
