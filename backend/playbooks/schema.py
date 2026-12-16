@@ -172,6 +172,28 @@ def _normalize_mve_node_type(raw_node_type: str | None) -> str:
     return value
 
 
+_MVE_EXPORTED_IMMUTABLE_MESSAGE = "EXPORTED MVE drafts are immutable. Continue editing in the target Workbench."
+
+
+def _assert_mve_draft_editable(draft: MveDraft) -> None:
+    if draft.status == MveDraft.DraftStatus.EXPORTED:
+        raise Exception(_MVE_EXPORTED_IMMUTABLE_MESSAGE)
+
+
+def _validate_mve_node_content(node_type: str, node_config) -> None:
+    """Content validation for FEATURE/BASELINE/CONTEXT/DECEPTION/DECISION node_config.
+
+    EVENT/RULE are not content-validated here (their config is not exported). Raises on error.
+    """
+    if node_type in {MveNode.NodeType.EVENT, MveNode.NodeType.RULE}:
+        return
+    errors: list[dict[str, str]] = []
+    validate_node_config(node_type, node_config or {}, errors)
+    if errors:
+        detail = '; '.join(f"{e['path']}: {e['message']}" for e in errors)
+        raise Exception(f"Invalid {node_type} node configuration: {detail}")
+
+
 def _validate_mve_draft_instance(draft: MveDraft, *, stage: str | None = None) -> list[dict[str, str]]:
     return validate_mve_draft_payload(
         stage=stage or draft.status,
@@ -6267,7 +6289,9 @@ class AddMveNode(graphene.Mutation):
         if not draft:
             raise Exception("MVE draft not found")
 
+        _assert_mve_draft_editable(draft)
         normalized_type = _normalize_mve_node_type(node_type)
+        _validate_mve_node_content(normalized_type, node_config)
         ds_pk = _coerce_int_pk(data_source_id, "data source")
         rule_pk = _coerce_int_pk(detection_rule_id, "detection rule")
         data_source = None
@@ -6364,6 +6388,22 @@ class UpdateMveNode(graphene.Mutation):
         if not node:
             raise Exception("MVE node not found")
 
+        # A position-only save never changes exported content, so it stays allowed on an
+        # EXPORTED draft and on legacy nodes whose stored config is incomplete.
+        content_change_requested = any(
+            value is not None
+            for value in (
+                step_order, label, data_source_id, detection_rule_id, capability_abstraction_id,
+                tactic_ref, technique_ref, criteria, node_config,
+            )
+        )
+        if content_change_requested:
+            _assert_mve_draft_editable(node.draft)
+        # Validate content only when the config actually changes; a resent unchanged legacy
+        # config must not turn a harmless save into an error.
+        if node_config is not None and (node_config or {}) != (node.node_config or {}):
+            _validate_mve_node_content(node.node_type, node_config)
+
         if step_order is not None:
             node.step_order = max(1, int(step_order))
         if label is not None:
@@ -6410,10 +6450,12 @@ class UpdateMveNode(graphene.Mutation):
         event_like_types = {MveNode.NodeType.EVENT}
         rule_like_types = {MveNode.NodeType.RULE}
 
-        if node.node_type in event_like_types and not node.data_source_id:
-            raise Exception("EVENT node requires data source")
-        if node.node_type in rule_like_types and not node.detection_rule_id:
-            raise Exception("RULE node requires detection rule")
+        # Position-only saves must not fail on legacy nodes missing their source/rule.
+        if content_change_requested:
+            if node.node_type in event_like_types and not node.data_source_id:
+                raise Exception("EVENT node requires data source")
+            if node.node_type in rule_like_types and not node.detection_rule_id:
+                raise Exception("RULE node requires detection rule")
 
         node.save()
         return UpdateMveNode(node=node)
@@ -6431,9 +6473,10 @@ class DeleteMveNode(graphene.Mutation):
         user = info.context.user
         if user.is_anonymous:
             raise Exception("Authentication required")
-        node = MveNode.objects.filter(id=node_id, draft__organization=user.organization).first()
+        node = MveNode.objects.select_related('draft').filter(id=node_id, draft__organization=user.organization).first()
         if not node:
             raise Exception("MVE node not found")
+        _assert_mve_draft_editable(node.draft)
         node.delete()
         return DeleteMveNode(ok=True)
 
@@ -6455,6 +6498,7 @@ class AddMveEdge(graphene.Mutation):
         draft = MveDraft.objects.filter(id=draft_id, organization=user.organization).first()
         if not draft:
             raise Exception("MVE draft not found")
+        _assert_mve_draft_editable(draft)
         if source_node_id == target_node_id:
             raise Exception("Source and target cannot be the same node")
 
@@ -6483,9 +6527,10 @@ class DeleteMveEdge(graphene.Mutation):
         user = info.context.user
         if user.is_anonymous:
             raise Exception("Authentication required")
-        edge = MveEdge.objects.filter(id=edge_id, draft__organization=user.organization).first()
+        edge = MveEdge.objects.select_related('draft').filter(id=edge_id, draft__organization=user.organization).first()
         if not edge:
             raise Exception("MVE edge not found")
+        _assert_mve_draft_editable(edge.draft)
         edge.delete()
         return DeleteMveEdge(ok=True)
 
@@ -6554,7 +6599,11 @@ class ExportMveOpenTideYaml(graphene.Mutation):
         draft_id = graphene.UUID(required=True)
         mode = graphene.String(
             required=False,
-            description="Delivery mode: SAVE, PUSH_GIT, APPEND_WORKBENCH. Default: SAVE",
+            description=(
+                "Delivery mode: PREVIEW, SAVE, PUSH_GIT, APPEND_WORKBENCH. Default: SAVE. "
+                "PREVIEW returns the YAML and changes nothing (no status write, no Git, no append). "
+                "SAVE, PUSH_GIT and APPEND_WORKBENCH mark the draft EXPORTED (immutable)."
+            ),
         )
         repository_id = graphene.ID(
             required=False,
@@ -6590,7 +6639,11 @@ class ExportMveOpenTideYaml(graphene.Mutation):
         target_graph_id=None,
     ):
         from playbooks.hef_publish import create_repository_commit
-        from playbooks.utils.mve_opentide_compiler import compile_velocity_detection, dump_velocity_detection_yaml
+        from playbooks.utils.mve_opentide_compiler import (
+            collect_export_preflight,
+            compile_velocity_detection,
+            dump_velocity_detection_yaml,
+        )
 
         user = info.context.user
         if user.is_anonymous:
@@ -6614,9 +6667,24 @@ class ExportMveOpenTideYaml(graphene.Mutation):
             )
 
         normalized_mode = str(mode or 'SAVE').strip().upper()
-        valid_modes = {'SAVE', 'PUSH_GIT', 'APPEND_WORKBENCH'}
+        valid_modes = {'PREVIEW', 'SAVE', 'PUSH_GIT', 'APPEND_WORKBENCH'}
         if normalized_mode not in valid_modes:
             raise Exception(f"Invalid mode. Allowed values: {', '.join(sorted(valid_modes))}")
+
+        # Known-lossy or unconfirmed-meaning configurations are refused before any
+        # download, Git, append or lifecycle write (including PREVIEW).
+        preflight_errors, preflight_warnings = collect_export_preflight(draft)
+        if preflight_errors:
+            return ExportMveOpenTideYaml(
+                success=False,
+                message='MVE draft cannot be exported as VelocityDetection YAML without losing information. Nothing was written.',
+                yaml_text='',
+                mve_draft=draft,
+                url=None,
+                generated_file_name=None,
+                validation_errors=preflight_errors,
+            )
+        warning_suffix = ''.join(f"\n- {w['path']}: {w['message']}" for w in preflight_warnings)
 
         payload = compile_velocity_detection(draft)
         yaml_text = dump_velocity_detection_yaml(draft)
@@ -6723,17 +6791,19 @@ class ExportMveOpenTideYaml(graphene.Mutation):
                 details=f"Appended VelocityDetection payload {velocity_id}",
             )
 
-        draft.status = MveDraft.DraftStatus.EXPORTED
-        draft.save(update_fields=['status', 'updated_at'])
+        if normalized_mode != 'PREVIEW':
+            draft.status = MveDraft.DraftStatus.EXPORTED
+            draft.save(update_fields=['status', 'updated_at'])
 
         mode_label = {
+            'PREVIEW': 'YAML preview (nothing saved, draft unchanged)',
             'SAVE': 'YAML generated',
             'PUSH_GIT': 'YAML pushed to repository',
             'APPEND_WORKBENCH': 'Velocity detection appended to Workbench YAML',
         }[normalized_mode]
         return ExportMveOpenTideYaml(
             success=True,
-            message=mode_label,
+            message=mode_label + (f"\nWarnings:{warning_suffix}" if warning_suffix else ''),
             yaml_text=yaml_text,
             mve_draft=draft,
             url=delivery_url,

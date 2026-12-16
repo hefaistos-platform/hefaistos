@@ -52,6 +52,34 @@ def _build_chain_sequence(draft) -> List[Dict[str, Any]]:
     return sequence
 
 
+def collect_export_preflight(draft):
+    """Return ``(errors, warnings)`` for exporting ``draft``; read-only.
+
+    Same node order as ``_build_chain_sequence``. Errors must block every export effect.
+    """
+    from playbooks.mve_export_preflight import preflight
+
+    nodes = [
+        {
+            "id": str(n.id),
+            "label": n.label,
+            "node_type": n.node_type,
+            "node_config": n.node_config,
+        }
+        for n in draft.nodes.order_by("step_order", "created_at")
+    ]
+    edges = [
+        {"source": str(e.source_node_id), "target": str(e.target_node_id)}
+        for e in draft.edges.all()
+    ]
+    return preflight(
+        nodes=nodes,
+        edges=edges,
+        scalar_span_ms=draft.max_total_span_ms,
+        time_window_logic=getattr(draft, "time_window_logic", None),
+    )
+
+
 def compile_velocity_detection(draft) -> Dict[str, Any]:
     """Compile an ``MveDraft`` into an OpenTIDE-compatible VelocityDetection payload."""
 

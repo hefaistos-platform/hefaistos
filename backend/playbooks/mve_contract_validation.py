@@ -136,8 +136,30 @@ def validate_time_window_logic(value: Any, stage: str, errors: list[dict[str, st
         _require(_is_non_empty_string(data.get('ordering_confidence')), 'time_window_logic.ordering_confidence', 'required', 'ordering_confidence is required', errors)
         if data.get('window_type') == 'sequence_window':
             _require(bool(data.get('max_total_span_ms') or data.get('max_inter_step_gap_ms')), 'time_window_logic', 'invalid_combination', 'sequence_window requires max_total_span_ms or max_inter_step_gap_ms', errors)
+    _validate_nested_sequence_timing(data, errors)
     _validate_envelope_window(data, errors)
     return data
+
+
+def _load_preflight():
+    try:
+        from playbooks import mve_export_preflight
+        return mve_export_preflight
+    except ImportError:  # dependency-free test loading by file path
+        import importlib.util
+        import pathlib
+        path = pathlib.Path(__file__).resolve().with_name('mve_export_preflight.py')
+        spec = importlib.util.spec_from_file_location('mve_export_preflight', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+
+def _validate_nested_sequence_timing(data: dict[str, Any], errors: list[dict[str, str]]) -> None:
+    # Malformed values are reported; nothing is rewritten and no scalar fallback is assumed.
+    check_nested_timing = _load_preflight().check_nested_timing
+    for diag in check_nested_timing(data):
+        errors.append({k: diag[k] for k in ('path', 'code', 'message')})
 
 
 def _validate_envelope_window(data: dict[str, Any], errors: list[dict[str, str]]) -> None:
@@ -154,7 +176,9 @@ def _validate_envelope_window(data: dict[str, Any], errors: list[dict[str, str]]
         errors.append({'path': 'time_window_logic.envelope_window', 'code': 'invalid_format', 'message': "envelope_window must be a duration such as '30m', '72h' or '14d'"})
         return
     detection_ms = parse_duration_ms(data.get('detection_window'))
-    if detection_ms is not None and envelope_ms <= detection_ms:
+    if detection_ms is None:
+        errors.append({'path': 'time_window_logic.detection_window', 'code': 'invalid_combination', 'message': "envelope_window needs a usable detection_window duration such as '5m' to verify it is longer"})
+    elif envelope_ms <= detection_ms:
         errors.append({'path': 'time_window_logic.envelope_window', 'code': 'invalid_combination', 'message': 'envelope_window must be longer than detection_window'})
 
 

@@ -185,6 +185,7 @@ def process_validation_run(run_id: str) -> None:
             "advops_matches": advops_matches,
             "ach_matches": ach_matches,
             "validation_methods": ["advops_corpus_match", "ach_technique_overlap"],
+            "validation_scope": "ADVOPS/ACH corpus overlap only. This is not a tested rule and is not by itself justification for a CRITICAL severity.",
             "expected_result": {
                 "requires_advops_overlap": True,
                 "minimum_validation_signal": "advops_match_count > 0",
@@ -195,7 +196,9 @@ def process_validation_run(run_id: str) -> None:
         draft.is_advops_validated = is_validated
         draft.validation_summary = summary
         draft.last_validated_at = timezone.now()
-        if is_validated:
+        if draft.status == MveDraft.DraftStatus.EXPORTED:
+            pass  # never downgrade an immutable exported draft
+        elif is_validated:
             draft.status = MveDraft.DraftStatus.VALIDATED
         elif draft.status == MveDraft.DraftStatus.DRAFT:
             draft.status = MveDraft.DraftStatus.MODELED
