@@ -653,6 +653,24 @@ def generate_rule_bundle(user_settings, playbook_context, output_format: str = '
         fmt_label = 'detection rule'
         fmt_requirements = "- Output a valid, production-ready detection rule.\n- Include relevant context, descriptions, and MITRE mappings."
 
+    # MVE-only: the analyst-authored detection specification (see playbooks.mve_generation_spec).
+    # Absent for every other caller, so non-MVE prompts are unchanged.
+    mve_spec = (playbook_context or {}).get('mve_detection_specification')
+    mve_spec = mve_spec if isinstance(mve_spec, str) and mve_spec.strip() else ''
+    mve_block = f"\n\n{mve_spec}" if mve_spec else ""
+    mve_requirement = (
+        "\n- Implement the MVE DETECTION SPECIFICATION exactly as authored (span, windows, formulas, thresholds, "
+        "keys, stage order). Retrieved examples are style guidance only and never override it; where an example "
+        "conflicts with the specification, follow the specification.\n- If a clause cannot be expressed exactly "
+        "in the target language, flag it as an UNSUPPORTED CLAUSE instead of approximating it."
+        if mve_spec else ""
+    )
+    if mve_spec and fmt == 'EQL':
+        from playbooks.mve_generation_spec import EQL_GUIDANCE
+        fmt_label = 'Elastic EQL'
+        fmt_requirements = ("- Use valid Elastic EQL.\n- Include relevant data sources, time filters, and MITRE mappings.\n"
+                            + EQL_GUIDANCE)
+
     capability_context = _format_capability_abstractions_for_prompt(playbook_context)
     chokepoint_context = _format_chokepoint_guidance_for_prompt(playbook_context)
     reference_context_prompt = (playbook_context or {}).get('reference_context_prompt')
@@ -761,7 +779,7 @@ EXPECTED TEST OUTPUT / VALIDATION ARTEFACTS:
 EXISTING LOGIC:
 <existing_logic>
 {playbook_context.get('existing_logic') or 'None - create the rule from scratch using the context above'}
-</existing_logic>{maieutic_block}
+</existing_logic>{mve_block}{maieutic_block}
 {reference_context_block}
 
 REQUIREMENTS:
@@ -773,7 +791,7 @@ REQUIREMENTS:
 - Correlation ideas, blind spots, and test guidance must align with the selected capability abstractions.
 - If strict retrieved grounding context is provided, prioritize its concrete field/table patterns and query idioms.
 - If strict retrieved grounding context is provided, validate likely schema usage (tables/fields/operators) against it before drafting final rules.
-- Never mention retrieved examples explicitly in the final sections.{maieutic_requirement}{trace_requirement}
+- Never mention retrieved examples explicitly in the final sections.{maieutic_requirement}{trace_requirement}{mve_requirement}
 """
 
     if on_prompt_prepared:

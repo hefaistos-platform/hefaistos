@@ -65,6 +65,7 @@ from ai_assistant.models import UserAISettings
 from ai_assistant.schema import _build_playbook_generation_context, _enrich_with_rag_reference_context, _get_effective_ai_settings
 from ai_assistant.engine import generate_rule, run_custom_prompt
 from playbooks.mve_contract_validation import validate_mve_draft_payload, validate_node_config
+from playbooks.mve_generation_spec import build_mve_detection_specification
 
 export_logger = logging.getLogger(__name__)
 
@@ -234,6 +235,26 @@ def _build_mve_generation_context(draft: MveDraft) -> dict:
         elif node.node_type == MveNode.NodeType.DECISION:
             decision_nodes.append(summary)
 
+    edges = [
+        {'source': (edge.source_node.label or edge.source_node.node_type),
+         'target': (edge.target_node.label or edge.target_node.node_type)}
+        for edge in draft.edges.select_related('source_node', 'target_node').order_by('created_at')
+    ]
+    detection_specification = build_mve_detection_specification(
+        {
+            'anchor_entity': draft.anchor_entity,
+            'max_total_span_ms': draft.max_total_span_ms,
+            'behavior_object': draft.behavior_object,
+            'dimensions': draft.dimensions,
+            'measurement_model': draft.measurement_model,
+            'time_window_logic': draft.time_window_logic,
+            'baseline_strategy': draft.baseline_strategy,
+            'context_risk': draft.context_risk,
+        },
+        node_summaries,
+        edges,
+    )
+
     graph_stub = type('MvePlaybookContext', (), {
         'title': draft.name,
         'mitre_technique': None,
@@ -271,6 +292,7 @@ def _build_mve_generation_context(draft: MveDraft) -> dict:
         'mve_deception_nodes': deception_nodes,
         'mve_decision_nodes': decision_nodes,
         'mve_validation_summary': draft.validation_summary or {},
+        'mve_detection_specification': detection_specification,
     })
     return context
 
