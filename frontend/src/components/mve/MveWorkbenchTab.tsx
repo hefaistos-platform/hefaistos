@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { gql } from '@apollo/client';
 import apolloClient from '../../apollo-client';
@@ -14,12 +14,15 @@ import {
   useEdgesState,
   useNodesState,
 } from '@xyflow/react';
-import { DeleteOutlined, ExportOutlined, PlusOutlined, QuestionCircleOutlined, SearchOutlined } from '@ant-design/icons';
+import { DeleteOutlined, EditOutlined, ExportOutlined, PlusOutlined, QuestionCircleOutlined, SearchOutlined } from '@ant-design/icons';
 import { Alert, Button, Card, Checkbox, Col, Collapse, Form, Input, InputNumber, Modal, Popconfirm, Radio, Row, Select, Space, Spin, Switch, Tag, Tooltip, Typography, message } from 'antd';
 import DetectionRuleEditorModal, { DetectionMode } from '../DetectionRuleEditorModal';
 import { TlpBadge } from '../ui/TlpBadge';
 import { TlpSelect } from '../ui/TlpSelect';
 import { ReviewWorkflow } from '../playbook/ReviewWorkflow';
+import { buildDraftUpdate, deepEqual, draftToFormValues } from './mveDraftPayload';
+import { describeFeature, featureSelectOptions } from './mveFeatureOptions';
+import { buildNodeUpdate, isEditableNodeType, nodeToEditValues } from './mveNodeEdit';
 
 const GET_MVE_DRAFTS_QUERY = gql`
   query GetMveDrafts {
@@ -706,6 +709,9 @@ const TOOLTIP_STYLE: React.CSSProperties = {
   borderRadius: 8,
   padding: '6px 10px',
 };
+const DECISION_RECOMMENDATIONS = ['save_rule', 'export_yaml', 'append_workbench', 'review_only'];
+const ADVOPS_OVERLAP_HELP =
+  'Keyword/technique overlap between this chain and saved ADVOPS reports and ACH analyses. It does not test the rule or prove detection quality.';
 const formatAnalyticFamilyLabel = (value: string): string =>
   value
     .split('_')
@@ -727,9 +733,18 @@ const MveWorkbenchTab: React.FC = () => {
   const [addNodeOpen, setAddNodeOpen] = useState(false);
   const [constraintsForm] = Form.useForm<MveConstraintFormValues>();
   const [addNodeForm] = Form.useForm<AddNodeFormValues>();
+  const [editNodeForm] = Form.useForm<AddNodeFormValues>();
+  const [editNodeOpen, setEditNodeOpen] = useState(false);
+  const [editNodeSaving, setEditNodeSaving] = useState(false);
+  const editNodeBaseRef = useRef<any>(null);
+  const editNodeSnapshotRef = useRef<Record<string, string>>({});
+  // What the constraints form was loaded from; edits are diffed against it on save.
+  const loadedDraftRef = useRef<any>(null);
+  const loadedFormValuesRef = useRef<Record<string, any>>({});
   const [exportForm] = Form.useForm<ExportFormValues>();
   const targetWorkbenchId = Form.useWatch('handoffTargetWorkbenchId', constraintsForm);
   const autoOpenTargetWorkbench = Form.useWatch('handoffAutoOpenTargetWorkbench', constraintsForm);
+  const watchedFeatureSet = Form.useWatch('measurementFeatureSet', constraintsForm);
 
   const { data: draftsData, loading: draftsLoading, refetch: refetchDrafts } = useQuery<{ allMveDrafts: DraftRow[] }>(
     GET_MVE_DRAFTS_QUERY,
@@ -824,68 +839,12 @@ const MveWorkbenchTab: React.FC = () => {
 
   useEffect(() => {
     if (!selectedDraft) return;
-    const behavior = selectedDraft.behaviorObject || {};
-    const dims = selectedDraft.dimensions || {};
-    const measurement = selectedDraft.measurementModel || {};
-    const timeLogic = selectedDraft.timeWindowLogic || {};
-    const baseline = selectedDraft.baselineStrategy || {};
-    const contextRisk = selectedDraft.contextRisk || {};
-    const generation = selectedDraft.generationProfile || {};
-    const hardening = (generation as any).hardening_options || {};
-    const grounding = (generation as any).grounding_inputs || {};
-    const handoff = selectedDraft.downstreamHandoff || {};
-
-    constraintsForm.setFieldsValue({
-      name: selectedDraft.name,
-      anchorEntity: selectedDraft.anchorEntity,
-      maxTotalSpanMs: selectedDraft.maxTotalSpanMs,
-      analyticFamily: selectedDraft.analyticFamily || '',
-      primaryMethodology: selectedDraft.primaryMethodology || 'volumetric_de',
-      behaviorActorEntityType: (behavior as any).actor_entity_type || '',
-      behaviorActionFamily: (behavior as any).action_family || '',
-      behaviorTargetEntityType: (behavior as any).target_entity_type || '',
-      behaviorChannel: (behavior as any).channel || '',
-      behaviorDetectionObjective: (behavior as any).detection_objective || '',
-      behaviorCanonicalSentence: (behavior as any).canonical_sentence || '',
-      dimensionsPrimary: Array.isArray((dims as any).primary) ? (dims as any).primary : [],
-      dimensionsSecondary: Array.isArray((dims as any).secondary) ? (dims as any).secondary : [],
-      dimensionsRationale: (dims as any).rationale || '',
-      measurementCountedAction: (measurement as any).counted_action || '',
-      measurementAggregationKeysText: Array.isArray((measurement as any).aggregation_keys) ? (measurement as any).aggregation_keys.join(', ') : '',
-      measurementGroupingKeysText: Array.isArray((measurement as any).grouping_keys) ? (measurement as any).grouping_keys.join(', ') : '',
-      measurementFeatureSet: Array.isArray((measurement as any).feature_set) ? (measurement as any).feature_set : [],
-      timeLookbackWindow: (timeLogic as any).lookback_window || '',
-      timeDetectionWindow: (timeLogic as any).detection_window || '',
-      timeWindowType: (timeLogic as any).window_type || '',
-      timeEventField: (timeLogic as any).event_time_field || '',
-      timeOrderingConfidence: (timeLogic as any).ordering_confidence || '',
-      timeEnvelopeWindow: (timeLogic as any).envelope_window || '',
-      baselineRequired: Boolean((baseline as any).baseline_required),
-      baselineTypes: Array.isArray((baseline as any).baseline_types) ? (baseline as any).baseline_types : [],
-      baselineHistoricalPeriod: (baseline as any).historical_period || '',
-      contextExpectedAutomation: (contextRisk as any).expected_automation || '',
-      contextBenignOverlapsText: Array.isArray((contextRisk as any).benign_overlaps) ? (contextRisk as any).benign_overlaps.join('\n') : '',
-      generationOutputFormat: (generation as any).selected_output_format || 'KQL',
-      generationMode: (generation as any).generation_mode || 'single_hardened_rule',
-      hardeningIncludeBenignOverlapHandling: Boolean((hardening as any).include_benign_overlap_handling),
-      hardeningIncludeBaselineComparison: Boolean((hardening as any).include_baseline_comparison),
-      hardeningIncludeTriageEvidenceFields: Boolean((hardening as any).include_triage_evidence_fields),
-      hardeningIncludeDeceptionConfidenceLogic: Boolean((hardening as any).include_deception_confidence_logic),
-      hardeningIncludeThresholdRationaleComments: Boolean((hardening as any).include_threshold_rationale_comments),
-      groundingUseBehaviorObject: (grounding as any).use_behavior_object ?? true,
-      groundingUseDimensions: (grounding as any).use_dimensions ?? true,
-      groundingUseMeasurementModel: (grounding as any).use_measurement_model ?? true,
-      groundingUseTimeWindowLogic: (grounding as any).use_time_window_logic ?? true,
-      groundingUseBaselineStrategy: (grounding as any).use_baseline_strategy ?? true,
-      groundingUseContextRisk: (grounding as any).use_context_risk ?? true,
-      groundingUseNodeGraph: (grounding as any).use_node_graph ?? true,
-      handoffOpenInMonacoEditor: (handoff as any).open_in_monaco_editor ?? true,
-      handoffSaveToRuleHub: (handoff as any).save_to_rule_hub ?? true,
-      handoffGenerateOpentideYaml: (handoff as any).generate_opentide_yaml ?? true,
-      handoffAppendToWorkbench: Boolean((handoff as any).append_to_workbench),
-      handoffAutoOpenTargetWorkbench: Boolean((handoff as any).auto_open_target_workbench),
-      handoffTargetWorkbenchId: (handoff as any).target_workbench_id || '',
-    });
+    const formValues = draftToFormValues(selectedDraft);
+    loadedDraftRef.current = selectedDraft;
+    loadedFormValuesRef.current = formValues;
+    // resetFields clears the "touched" flags so only edits made after this load count as edits.
+    constraintsForm.resetFields();
+    constraintsForm.setFieldsValue(formValues);
     const sortedNodes: DraftNode[] = [...(selectedDraft.nodes || [])].sort(
       (a, b) => (a.stepOrder || 0) - (b.stepOrder || 0)
     );
@@ -1116,92 +1075,122 @@ const MveWorkbenchTab: React.FC = () => {
       return;
     }
     try {
-      const values = await constraintsForm.validateFields();
-      const resolvedTargetWorkbenchId = values.handoffTargetWorkbenchId || preferredHandoffTargetId || '';
-      const parsedMaxTotalSpanMs = Number(values.maxTotalSpanMs);
-      const splitCsv = (value?: string) => (value || '').split(',').map((item) => item.trim()).filter(Boolean);
-      const splitLines = (value?: string) => (value || '').split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
-      await updateDraft({
-        variables: {
-          draftId: selectedDraftId,
-          name: values.name,
-          anchorEntity: values.anchorEntity,
-          ...(Number.isFinite(parsedMaxTotalSpanMs) ? { maxTotalSpanMs: parsedMaxTotalSpanMs } : {}),
-          analyticFamily: values.analyticFamily || null,
-          primaryMethodology: values.primaryMethodology || 'volumetric_de',
-          behaviorObject: {
-            actor_entity_type: values.behaviorActorEntityType || '',
-            action_family: values.behaviorActionFamily || '',
-            target_entity_type: values.behaviorTargetEntityType || '',
-            channel: values.behaviorChannel || '',
-            detection_objective: values.behaviorDetectionObjective || '',
-            canonical_sentence: values.behaviorCanonicalSentence || '',
-          },
-          dimensions: {
-            primary: values.dimensionsPrimary || [],
-            secondary: values.dimensionsSecondary || [],
-            rationale: values.dimensionsRationale || '',
-          },
-          measurementModel: {
-            counted_action: values.measurementCountedAction || '',
-            aggregation_keys: splitCsv(values.measurementAggregationKeysText),
-            grouping_keys: splitCsv(values.measurementGroupingKeysText),
-            feature_set: values.measurementFeatureSet || [],
-          },
-          timeWindowLogic: {
-            lookback_window: values.timeLookbackWindow || '',
-            detection_window: values.timeDetectionWindow || '',
-            window_type: values.timeWindowType || '',
-            event_time_field: values.timeEventField || '',
-            ordering_confidence: values.timeOrderingConfidence || '',
-            ...((values.timeEnvelopeWindow || '').trim() ? { envelope_window: (values.timeEnvelopeWindow as string).trim() } : {}),
-          },
-          baselineStrategy: {
-            baseline_required: Boolean(values.baselineRequired),
-            baseline_types: values.baselineTypes || [],
-            historical_period: values.baselineHistoricalPeriod || '',
-          },
-          contextRisk: {
-            expected_automation: values.contextExpectedAutomation || '',
-            benign_overlaps: splitLines(values.contextBenignOverlapsText),
-          },
-          generationProfile: {
-            selected_output_format: values.generationOutputFormat || 'KQL',
-            generation_mode: values.generationMode || 'single_hardened_rule',
-            hardening_options: {
-              include_benign_overlap_handling: Boolean(values.hardeningIncludeBenignOverlapHandling),
-              include_baseline_comparison: Boolean(values.hardeningIncludeBaselineComparison),
-              include_triage_evidence_fields: Boolean(values.hardeningIncludeTriageEvidenceFields),
-              include_deception_confidence_logic: Boolean(values.hardeningIncludeDeceptionConfidenceLogic),
-              include_threshold_rationale_comments: Boolean(values.hardeningIncludeThresholdRationaleComments),
-            },
-            grounding_inputs: {
-              use_behavior_object: Boolean(values.groundingUseBehaviorObject),
-              use_dimensions: Boolean(values.groundingUseDimensions),
-              use_measurement_model: Boolean(values.groundingUseMeasurementModel),
-              use_time_window_logic: Boolean(values.groundingUseTimeWindowLogic),
-              use_baseline_strategy: Boolean(values.groundingUseBaselineStrategy),
-              use_context_risk: Boolean(values.groundingUseContextRisk),
-              use_node_graph: Boolean(values.groundingUseNodeGraph),
-            },
-          },
-          downstreamHandoff: {
-            open_in_monaco_editor: Boolean(values.handoffOpenInMonacoEditor),
-            save_to_rule_hub: Boolean(values.handoffSaveToRuleHub),
-            generate_opentide_yaml: Boolean(values.handoffGenerateOpentideYaml),
-            append_to_workbench: Boolean(values.handoffAppendToWorkbench),
-            auto_open_target_workbench: Boolean(values.handoffAutoOpenTargetWorkbench),
-            target_workbench_id: resolvedTargetWorkbenchId || null,
-          },
-        },
+      await constraintsForm.validateFields();
+      // getFieldsValue(true) includes fields of panels that were never opened (unregistered),
+      // validateFields() would omit them.
+      const values = constraintsForm.getFieldsValue(true) as Record<string, any>;
+      const snapshot = loadedFormValuesRef.current;
+      const edited = new Set<string>();
+      Object.keys(values).forEach((name) => {
+        if (constraintsForm.isFieldTouched(name as any) && !deepEqual(values[name], snapshot[name])) edited.add(name);
       });
-      if (!values.handoffTargetWorkbenchId && resolvedTargetWorkbenchId) {
-        constraintsForm.setFieldValue('handoffTargetWorkbenchId', resolvedTargetWorkbenchId);
+      if (!edited.size) {
+        message.info('No changes to save.');
+        return;
       }
+      // Rebase the edits on the current server copy so unedited keys written elsewhere are not overwritten.
+      const freshResult = await apolloClient.query<{ mveDraft: any }>({
+        query: GET_MVE_DRAFT_QUERY,
+        variables: { id: selectedDraftId },
+        fetchPolicy: 'no-cache',
+      });
+      const fresh = freshResult.data?.mveDraft;
+      if (!fresh) {
+        message.error('Could not re-read the MVE draft before saving. Nothing was saved.');
+        return;
+      }
+      if (String(fresh.status || '').toUpperCase() === 'EXPORTED') {
+        message.info('EXPORTED MVE draft is immutable. Continue editing in Workbench.');
+        return;
+      }
+      const { variables, conflicts } = buildDraftUpdate({ edited, values, base: loadedDraftRef.current || fresh, fresh });
+      if (conflicts.length) {
+        message.error(`Not saved: ${conflicts.join(', ')} changed on the server since you opened this draft. Reload the draft and re-apply your edit.`);
+        return;
+      }
+      if (!Object.keys(variables).length) {
+        message.info('Nothing to save: the server already has these values.');
+        return;
+      }
+      await updateDraft({ variables: { draftId: selectedDraftId, ...variables } });
       await Promise.all([refetchSelectedDraft(), refetchDrafts()]);
       message.success('MVE constraints saved.');
     } catch (error: any) {
+      if (error?.errorFields) return;
       message.error(error?.message || 'Failed to save constraints.');
+    }
+  };
+
+  const selectedNode: DraftNode | null =
+    (selectedDraft?.nodes || []).find((node: DraftNode) => node.id === selectedNodeId) || null;
+  const canEditSelectedNode = Boolean(selectedNode) && isEditableNodeType(selectedNode!.nodeType);
+
+  const handleOpenEditNode = () => {
+    if (!selectedNode || !isEditableNodeType(selectedNode.nodeType)) return;
+    if (isExportedMveDraft) {
+      message.info('EXPORTED MVE draft is immutable. Continue editing in Workbench.');
+      return;
+    }
+    const values = nodeToEditValues(selectedNode);
+    editNodeBaseRef.current = selectedNode;
+    editNodeSnapshotRef.current = values;
+    editNodeForm.resetFields();
+    editNodeForm.setFieldsValue(values as any);
+    setEditNodeOpen(true);
+  };
+
+  const handleSaveEditNode = async () => {
+    const base = editNodeBaseRef.current;
+    if (!selectedDraftId || !base) return;
+    try {
+      await editNodeForm.validateFields();
+      const values = editNodeForm.getFieldsValue(true) as Record<string, any>;
+      const edited = new Set<string>();
+      Object.keys(values).forEach((name) => {
+        if (editNodeForm.isFieldTouched(name as any) && !deepEqual(values[name], editNodeSnapshotRef.current[name])) edited.add(name);
+      });
+      if (!edited.size) {
+        setEditNodeOpen(false);
+        return;
+      }
+      setEditNodeSaving(true);
+      const freshResult = await apolloClient.query<{ mveDraft: any }>({
+        query: GET_MVE_DRAFT_QUERY,
+        variables: { id: selectedDraftId },
+        fetchPolicy: 'no-cache',
+      });
+      const freshDraft = freshResult.data?.mveDraft;
+      const freshNode = (freshDraft?.nodes || []).find((node: DraftNode) => node.id === base.id);
+      if (!freshNode) {
+        message.error('This node no longer exists. Nothing was saved.');
+        return;
+      }
+      if (String(freshDraft?.status || '').toUpperCase() === 'EXPORTED') {
+        message.info('EXPORTED MVE draft is immutable. Continue editing in Workbench.');
+        return;
+      }
+      const result = buildNodeUpdate({ edited, values, base, fresh: freshNode });
+      if (result.errors.length) {
+        message.error('Required fields cannot be empty.');
+        return;
+      }
+      if (result.conflicts.length) {
+        message.error(`Not saved: ${result.conflicts.join(', ')} changed on the server since you opened this node. Close and reopen the editor.`);
+        return;
+      }
+      if (!Object.keys(result.variables).length) {
+        setEditNodeOpen(false);
+        return;
+      }
+      await updateNode({ variables: { nodeId: base.id, ...result.variables } });
+      setEditNodeOpen(false);
+      await refetchSelectedDraft();
+      message.success('Node updated.');
+    } catch (error: any) {
+      if (error?.errorFields) return;
+      message.error(error?.message || 'Failed to update node.');
+    } finally {
+      setEditNodeSaving(false);
     }
   };
 
@@ -1597,6 +1586,8 @@ const MveWorkbenchTab: React.FC = () => {
   }));
 
   const nodeType = Form.useWatch('nodeType', addNodeForm);
+  const addFeatureType = Form.useWatch('featureType', addNodeForm);
+  const editFeatureType = Form.useWatch('featureType' as any, editNodeForm) as string | undefined;
 
   return (
     <Space direction="vertical" style={{ width: '100%' }} size="middle">
@@ -1670,9 +1661,11 @@ const MveWorkbenchTab: React.FC = () => {
                         </Tooltip>
                       </Space>
                       <Space>
-                        <Tag color={selectedDraft.isAdvopsValidated ? 'green' : 'gold'}>
-                          {selectedDraft.isAdvopsValidated ? 'AdvOps Validated' : 'Pending Validation'}
-                        </Tag>
+                        <Tooltip title={ADVOPS_OVERLAP_HELP}>
+                          <Tag color={selectedDraft.isAdvopsValidated ? 'green' : 'gold'}>
+                            {selectedDraft.isAdvopsValidated ? 'ADVOPS corpus overlap found' : 'No ADVOPS corpus overlap yet'}
+                          </Tag>
+                        </Tooltip>
                         <Tag color={MVE_STATUS_TAG_COLOR[selectedDraft.status as keyof typeof MVE_STATUS_TAG_COLOR] || 'default'}>
                           {selectedDraft.status}
                         </Tag>
@@ -1712,6 +1705,15 @@ const MveWorkbenchTab: React.FC = () => {
                       style={ACTION_ICON_BUTTON_STYLE}
                     />
                   </Tooltip>
+                  <Tooltip title="Edit selected node (Feature / Decision)">
+                    <Button
+                      icon={<EditOutlined />}
+                      aria-label="Edit selected node"
+                      onClick={handleOpenEditNode}
+                      disabled={!canEditSelectedNode}
+                      style={ACTION_ICON_BUTTON_STYLE}
+                    />
+                  </Tooltip>
                   <Tooltip title="Delete selected node" styles={{ body: TOOLTIP_STYLE }}>
                     <Button
                       danger
@@ -1722,16 +1724,18 @@ const MveWorkbenchTab: React.FC = () => {
                       style={ACTION_ICON_BUTTON_STYLE}
                     />
                   </Tooltip>
-                  <Button
-                    type="primary"
-                    icon={<SearchOutlined />}
-                    onClick={handleValidation}
-                    disabled={!selectedDraftId}
-                    loading={startingValidation}
-                    style={ACTION_TEXT_BUTTON_STYLE}
-                  >
-                    AdvOps
-                  </Button>
+                  <Tooltip title={ADVOPS_OVERLAP_HELP}>
+                    <Button
+                      type="primary"
+                      icon={<SearchOutlined />}
+                      onClick={handleValidation}
+                      disabled={!selectedDraftId}
+                      loading={startingValidation}
+                      style={ACTION_TEXT_BUTTON_STYLE}
+                    >
+                      AdvOps
+                    </Button>
+                  </Tooltip>
                   <Button
                     type="dashed"
                     icon={<ExportOutlined />}
@@ -1882,10 +1886,8 @@ const MveWorkbenchTab: React.FC = () => {
                     <Form.Item label="Counted Action" name="measurementCountedAction"><Input /></Form.Item>
                     <Form.Item label="Aggregation Keys (comma-separated)" name="measurementAggregationKeysText"><Input /></Form.Item>
                     <Form.Item label="Grouping Keys (comma-separated)" name="measurementGroupingKeysText"><Input /></Form.Item>
-                    <Form.Item label="Feature Set" name="measurementFeatureSet">
-                      <Select mode="multiple" options={[
-                        'event_count','distinct_targets','distinct_target_families','actions_per_minute','acceleration_between_windows','median_inter_arrival','min_inter_arrival','p10_inter_arrival','p90_inter_arrival','session_duration','chain_duration_seconds','active_window_count','first_seen_target_ratio','sensitive_target_ratio','retry_ratio','success_failure_ratio','distinct_tools','distinct_step_types','source_rarity','self_baseline_deviation','peer_baseline_deviation','sequence_compression_score','distinct_inputs_per_target','attempts_per_distinct_input','duplicate_request_ratio','range_coverage_ratio','sequentiality_score','distinct_destinations_per_principal','destination_novelty_rate','retry_variation_entropy','confidence_weighted_target_sensitivity'
-                      ].map((value) => ({ value, label: value }))} />
+                    <Form.Item label="Feature Set" name="measurementFeatureSet" extra="Hover an option for its unit/formula. Stored values not in this list are kept.">
+                      <Select mode="multiple" options={featureSelectOptions('set', watchedFeatureSet)} />
                     </Form.Item>
                   </>
                 )
@@ -2172,8 +2174,8 @@ const MveWorkbenchTab: React.FC = () => {
 
           {nodeType === 'FEATURE' && (
             <>
-              <Form.Item name="featureType" label="Feature Type" rules={[{ required: true, message: 'Required for FEATURE node' }]}>
-                <Select options={['event_count','distinct_targets','actions_per_minute','chain_duration_seconds','median_inter_arrival','source_rarity','self_baseline_deviation','peer_baseline_deviation','sequence_compression_score','distinct_inputs_per_target','attempts_per_distinct_input','duplicate_request_ratio','range_coverage_ratio','sequentiality_score','distinct_destinations_per_principal','destination_novelty_rate','retry_variation_entropy','confidence_weighted_target_sensitivity'].map((value) => ({ value, label: value }))} />
+              <Form.Item name="featureType" label="Feature Type" rules={[{ required: true, message: 'Required for FEATURE node' }]} extra={describeFeature(addFeatureType || '') || 'Hover an option for its unit/formula.'}>
+                <Select options={featureSelectOptions('node')} />
               </Form.Item>
               <Form.Item name="featureOutputField" label="Output Field" rules={[{ required: true, message: 'Required for FEATURE node' }]}>
                 <Input placeholder="feature_output" />
@@ -2220,7 +2222,7 @@ const MveWorkbenchTab: React.FC = () => {
           {nodeType === 'DECISION' && (
             <>
               <Form.Item name="decisionRecommendation" label="Downstream Recommendation" rules={[{ required: true, message: 'Required for DECISION node' }]}>
-                <Select options={['save_rule','export_yaml','append_workbench','review_only'].map((value) => ({ value, label: value }))} />
+                <Select options={DECISION_RECOMMENDATIONS.map((value) => ({ value, label: value }))} />
               </Form.Item>
               <Form.Item name="decisionThresholdLogic" label="Threshold Logic">
                 <Input.TextArea rows={3} />
@@ -2262,6 +2264,57 @@ const MveWorkbenchTab: React.FC = () => {
           <Form.Item name="nodeConfigText" label="Node Config (JSON)">
             <Input.TextArea rows={6} />
           </Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal
+        title="Edit MVE Node"
+        open={editNodeOpen}
+        onCancel={() => setEditNodeOpen(false)}
+        onOk={handleSaveEditNode}
+        okText="Save"
+        okButtonProps={{ loading: editNodeSaving }}
+        destroyOnHidden
+        width={640}
+      >
+        <Typography.Text type="secondary" style={{ display: 'block', marginBottom: 12, fontSize: 12 }}>
+          Only the fields you change are saved. Other node settings, criteria, bindings and position are left as they are.
+        </Typography.Text>
+        <Form form={editNodeForm} layout="vertical">
+          <Form.Item name="label" label="Label">
+            <Input />
+          </Form.Item>
+          {selectedNode?.nodeType === 'FEATURE' && (
+            <>
+              <Form.Item name="featureType" label="Feature Type" rules={[{ required: true, message: 'Required for FEATURE node' }]} extra={describeFeature(editFeatureType || '') || 'Hover an option for its unit/formula.'}>
+                <Select options={featureSelectOptions('node', editNodeBaseRef.current?.nodeConfig?.feature_type)} />
+              </Form.Item>
+              <Form.Item name="featureOutputField" label="Output Field" rules={[{ required: true, message: 'Required for FEATURE node' }]}>
+                <Input />
+              </Form.Item>
+              <Form.Item name="featureFormula" label="Formula">
+                <Input.TextArea rows={3} />
+              </Form.Item>
+            </>
+          )}
+          {selectedNode?.nodeType === 'DECISION' && (
+            <>
+              <Form.Item name="decisionRecommendation" label="Downstream Recommendation" rules={[{ required: true, message: 'Required for DECISION node' }]}>
+                <Select
+                  options={[
+                    ...DECISION_RECOMMENDATIONS,
+                    ...(editNodeBaseRef.current?.nodeConfig?.downstream_recommendation &&
+                    !DECISION_RECOMMENDATIONS.includes(editNodeBaseRef.current.nodeConfig.downstream_recommendation)
+                      ? [editNodeBaseRef.current.nodeConfig.downstream_recommendation]
+                      : []),
+                  ].map((value) => ({ value, label: value }))}
+                />
+              </Form.Item>
+              <Form.Item name="decisionThresholdLogic" label="Threshold Logic">
+                <Input.TextArea rows={3} />
+              </Form.Item>
+            </>
+          )}
         </Form>
       </Modal>
 

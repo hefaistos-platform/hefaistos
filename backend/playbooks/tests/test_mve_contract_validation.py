@@ -185,15 +185,25 @@ def test_ui_global_constraints_required_fields_are_limited():
     assert set(required_labels) == {'Name', 'Anchor Entity', 'Analytic Family', 'Primary Methodology'}
 
 
-def test_ui_feature_lists_are_well_formed_and_include_new_features():
-    lists = _quoted_list_after(r"\[\s*('event_count'[^\]]*)\]")
-    assert len(lists) == 2, 'expected the feature-set picker and the FEATURE node picker'
-    for features in lists:
-        assert len(features) == len(set(features)), 'duplicate feature'
-        assert 'sequence_compression_score' in features
-        assert 'distinct_inputs_per_target' in features
+_FEATURES_PATH = _TSX_PATH.with_name('mveFeatureOptions.ts')
+
+
+def test_ui_feature_pickers_share_one_definition_and_are_well_formed():
+    """Both feature pickers (measurement feature_set and FEATURE node) are built from
+    frontend/src/components/mve/mveFeatureOptions.ts; the TSX must not carry its own copy."""
+    import re
+    text = _FEATURES_PATH.read_text(encoding='utf-8')
+    values = re.findall(r"\{ value: '([a-z0-9_]+)', node: (true|false)", text)
+    names = [v for v, _ in values]
+    assert len(names) == len(set(names)), 'duplicate feature'
+    for required in ('event_count', 'sequence_compression_score', 'distinct_inputs_per_target'):
+        assert required in names
+    assert [v for v, node in values if node == 'true']  # node picker is a non-empty subset
+    tsx = _tsx_text()
+    assert "featureSelectOptions('node'" in tsx and "featureSelectOptions('set'" in tsx
+    assert "'event_count'" not in tsx, 'feature list copied back into the TSX'
     # The raw text must not contain an unterminated quote like  'name,'next'
-    assert "_score,'" not in _tsx_text()
+    assert "_score,'" not in text
 
 
 # --- envelope_window: optional session scope around the detection window -----
