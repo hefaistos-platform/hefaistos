@@ -50,8 +50,8 @@ def _base_draft_fields(**overrides):
     fields = dict(
         name='Synthetic burst across targets',
         anchor_entity='user.name',
-        # Deliberately different from the nested authored span so a conflict is visible.
-        max_total_span_ms=5000,
+        # Same as the nested authored span; tests that need a conflict override it explicitly.
+        max_total_span_ms=3000,
         analytic_family='sequence_compression',
         behavior_object={
             'actor_entity_type': 'user', 'action_family': 'authentication', 'target_entity_type': 'host',
@@ -166,19 +166,11 @@ class MveGenerationPromptTests(TestCase):
         self.assertIn('Stage BRAVO successful logon -> Stage ALPHA failed logon', spec)
         self.assertIn('not interpreted as ordering or branching', spec)
 
-    def test_model_scalar_span_is_reported_separately_and_conflict_is_flagged(self):
-        captured, _ = self.generate(self.make_draft())
-        spec = self.spec_of(captured['user'])
-        self.assertIn('draft-level max_total_span_ms scalar = 5000', spec)
-        self.assertIn('CONFLICT', spec)
-        self.assertIn('do not choose between them silently', spec)
-        self.assertNotIn('max_total_span_ms = 5000', spec)
-
     def test_scalar_only_span_is_not_presented_as_authored(self):
         window = dict(_base_draft_fields()['time_window_logic'])
         window.pop('max_total_span_ms')
         window['max_inter_step_gap_ms'] = 700
-        captured, _ = self.generate(self.make_draft(time_window_logic=window))
+        captured, _ = self.generate(self.make_draft(time_window_logic=window, max_total_span_ms=800))
         spec = self.spec_of(captured['user'])
         self.assertIn('max_total_span_ms = NOT AUTHORED', spec)
         self.assertIn('max_inter_step_gap_ms = 700', spec)
@@ -196,7 +188,7 @@ class MveGenerationPromptTests(TestCase):
     def test_boundary_values_pass_through_without_rounding(self):
         for span in (2999, 3000, 3001):
             window = dict(_base_draft_fields()['time_window_logic'], max_total_span_ms=span)
-            captured, _ = self.generate(self.make_draft(time_window_logic=window))
+            captured, _ = self.generate(self.make_draft(time_window_logic=window, max_total_span_ms=span))
             self.assertIn(f'max_total_span_ms = {span}', self.spec_of(captured['user']))
         for logic in ('distinct_target_count >= 4', 'distinct_target_count > 3', 'distinct_target_count > 4'):
             draft = self.make_draft()
@@ -206,20 +198,6 @@ class MveGenerationPromptTests(TestCase):
             captured, _ = self.generate(draft)
             self.assertIn(f'"threshold_logic": "{logic}"', self.spec_of(captured['user']))
             self.assertIn(logic, self.spec_of(captured['user']))
-
-    def test_spec_is_bounded_but_keeps_exact_span(self):
-        draft = self.make_draft()
-        node = draft.nodes.get(node_type='EVENT', step_order=1)
-        node.criteria = {'event.action': 'x' * 50000}
-        node.save()
-        for index in range(100):
-            MveNode.objects.create(draft=draft, step_order=10 + index, node_type='CONTEXT', label=f'filler {index}',
-                                   node_config={'type': 'CONTEXT', 'condition': 'c', 'effect': 'e'})
-        captured, _ = self.generate(draft)
-        spec = self.spec_of(captured['user'])
-        self.assertLess(len(spec), 30000)
-        self.assertIn('truncated', spec)
-        self.assertIn('max_total_span_ms = 3000', spec)
 
     def test_directives_forbid_substitution_invention_and_false_equivalence(self):
         captured, _ = self.generate(self.make_draft())
@@ -243,8 +221,13 @@ class MveGenerationPromptTests(TestCase):
         self.assertIn('max_total_span_ms = 3000', self.spec_of(prompt))
 
     # -- EQL ---------------------------------------------------------------------------------------
+    def sequence_only_draft(self):
+        draft = self.make_draft()
+        MveNode.objects.filter(draft=draft, node_type__in=['FEATURE', 'DECISION']).delete()
+        return draft
+
     def test_eql_branch_adds_sequence_guidance_without_claiming_aggregation(self):
-        captured, _ = self.generate(self.make_draft(), 'EQL')
+        captured, _ = self.generate(self.sequence_only_draft(), 'EQL')
         prompt = captured['user']
         self.assertIn(EQL_GUIDANCE, prompt)
         guidance = prompt[prompt.index(EQL_GUIDANCE):]
@@ -254,6 +237,7 @@ class MveGenerationPromptTests(TestCase):
         self.assertIn('group-by aggregation', guidance)
         self.assertIn('rolling-window distinct counts', guidance)
         self.assertIn('UNSUPPORTED CLAUSE', guidance)
+        self.assertNotIn('emit only the sequence part', guidance)
         self.assertIn('Elastic EQL', captured['system'])
         for claim in ('EQL supports aggregation', 'EQL can aggregate', 'equivalent to a threshold'):
             self.assertNotIn(claim, prompt)

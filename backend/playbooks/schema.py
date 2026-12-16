@@ -65,7 +65,10 @@ from ai_assistant.models import UserAISettings
 from ai_assistant.schema import _build_playbook_generation_context, _enrich_with_rag_reference_context, _get_effective_ai_settings
 from ai_assistant.engine import generate_rule, run_custom_prompt
 from playbooks.mve_contract_validation import validate_mve_draft_payload, validate_node_config
-from playbooks.mve_generation_spec import build_mve_detection_specification
+from playbooks.mve_generation_spec import (
+    MveSpecTooLarge, build_mve_detection_specification, eql_unsupported_reasons, has_unsupported_marker,
+    span_preflight,
+)
 
 export_logger = logging.getLogger(__name__)
 
@@ -6976,7 +6979,41 @@ class GenerateMveDetectionRule(graphene.Mutation):
                 generation_context=None,
             )
 
-        context = _build_mve_generation_context(draft)
+        def refuse(message, errors, warnings=None):
+            return GenerateMveDetectionRule(
+                success=False, message=message, provider_used='NONE', generated_rule='', output_format=fmt,
+                validation_errors=errors, warnings=warnings or [], generation_context=None)
+
+        def issue(path, code, text):
+            return {'path': path, 'code': code, 'message': text, 'severity': 'error'}
+
+        # Fail closed before any provider call. Nothing is chosen between conflicting values and
+        # nothing is shortened.
+        span_diagnostics = span_preflight({'max_total_span_ms': draft.max_total_span_ms},
+                                          draft.time_window_logic or {})
+        span_errors = [d for d in span_diagnostics if d['severity'] == 'error']
+        span_warnings = [d['message'] for d in span_diagnostics if d['severity'] != 'error']
+        if span_errors:
+            return refuse('MVE draft has timing values that cannot be generated unambiguously.', span_errors,
+                          ['No rule was generated and no value was chosen. Make the draft span and '
+                           'time_window_logic.max_total_span_ms agree, then generate again.'])
+        try:
+            context = _build_mve_generation_context(draft)
+        except MveSpecTooLarge as exc:
+            return refuse('The authored detection specification is too large to send without shortening it.',
+                          [issue('detection_specification', 'spec_too_large', reason) for reason in exc.reasons],
+                          ['No rule was generated. Reduce the authored content or split the draft; the '
+                           'specification is never truncated.'])
+        if fmt == 'EQL':
+            eql_reasons = eql_unsupported_reasons({}, context.get('mve_nodes') or [])
+            if eql_reasons:
+                return refuse('EQL cannot express this draft exactly, so no EQL rule was generated.',
+                              [issue('output_format', 'eql_aggregation_unsupported',
+                                     'EQL has no windowed aggregation or threshold: ' + reason)
+                               for reason in eql_reasons],
+                              ['Choose KQL, SPL or another format that can express the aggregation. This check '
+                               'reads structured fields only and cannot tell whether free-text fields need '
+                               'aggregation.'])
         context, reference_context = _enrich_with_rag_reference_context(
             user,
             context,
@@ -7022,6 +7059,11 @@ class GenerateMveDetectionRule(graphene.Mutation):
             generated_rule, provider = generate_rule(effective_settings, context, fmt,
                 organization_id=user.organization_id, on_prompt_prepared=record_prompt)
             failed = not generated_rule or str(generated_rule).lower().startswith(('# error', 'error:'))
+            # Checked on the raw output, before cleanup could drop a marker line, and before capture so
+            # a rule the model flagged as unsupported is never stored as a generation artifact.
+            unsupported = not failed and has_unsupported_marker(generated_rule)
+            if unsupported:
+                failed = True
             artifacts = {} if failed else capture_generation(user, {'primary_rule': generated_rule}, fmt,
                 task.prompt_provenance, task=task, context_kind='mve', context_id=draft.id)
             artifact = artifacts.get('primary')
@@ -7030,7 +7072,11 @@ class GenerateMveDetectionRule(graphene.Mutation):
             task.status = AIGenerationTask.TaskStatus.FAILED if failed else AIGenerationTask.TaskStatus.COMPLETED
             task.result_data = {'rule': generated_rule, 'provider_used': provider, 'output_format': fmt,
                                 'generation_artifacts': {key: str(value.id) for key, value in artifacts.items()}}
-            task.error_message = str(generated_rule or 'Empty AI output') if failed else ''
+            task.error_message = ('Model output marked a clause as UNSUPPORTED; no rule was kept.' if unsupported
+                                  else str(generated_rule or 'Empty AI output')) if failed else ''
+            if unsupported:
+                task.result_data = {'provider_used': provider, 'output_format': fmt, 'unsupported': True,
+                                    'generation_artifacts': {}}
             task.completed_at = ai_timezone.now()
             task.save(update_fields=['status', 'result_data', 'error_message', 'completed_at'])
         except Exception:
@@ -7040,9 +7086,23 @@ class GenerateMveDetectionRule(graphene.Mutation):
             task.save(update_fields=['status', 'error_message', 'completed_at'])
             raise
 
-        warnings = []
+        warnings = list(span_warnings)
         if not reference_context:
             warnings.append('No RAG reference context was available for this generation run.')
+        if unsupported:
+            return GenerateMveDetectionRule(
+                success=False,
+                message='The model reported a clause it could not express exactly; no rule was kept.',
+                provider_used=provider,
+                generated_rule='',
+                output_format=fmt,
+                validation_errors=[issue('generated_rule', 'unsupported_clause',
+                                         'Model output was marked UNSUPPORTED. Partial output is not offered as '
+                                         'an equivalent rule.')],
+                warnings=warnings + ['Detection is marker based: it reflects what the model reported, not a '
+                                     'check of equivalence.'],
+                generation_context=context,
+            )
         if failed or not str(generated_rule).strip():
             warnings.append('Generation returned empty output.')
             return GenerateMveDetectionRule(
@@ -7056,8 +7116,12 @@ class GenerateMveDetectionRule(graphene.Mutation):
                 generation_context=context,
             )
 
-        draft.status = 'GENERATION_READY'
-        draft.save(update_fields=['status', 'updated_at'])
+        # Only advance the lifecycle; a VALIDATED or EXPORTED draft keeps its status.
+        if draft.status in (MveDraft.DraftStatus.DRAFT, MveDraft.DraftStatus.MODELED):
+            draft.status = MveDraft.DraftStatus.GENERATION_READY
+            draft.save(update_fields=['status', 'updated_at'])
+        warnings.append('Generated text is unverified: generation does not test or validate the rule, and '
+                        'free-text fields are passed on as written without any check of their meaning.')
 
         return GenerateMveDetectionRule(
             success=True,

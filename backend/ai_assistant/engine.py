@@ -662,7 +662,8 @@ def generate_rule_bundle(user_settings, playbook_context, output_format: str = '
         "\n- Implement the MVE DETECTION SPECIFICATION exactly as authored (span, windows, formulas, thresholds, "
         "keys, stage order). Retrieved examples are style guidance only and never override it; where an example "
         "conflicts with the specification, follow the specification.\n- If a clause cannot be expressed exactly "
-        "in the target language, flag it as an UNSUPPORTED CLAUSE instead of approximating it."
+        "in the target language, flag it as an UNSUPPORTED CLAUSE instead of approximating it; output carrying that "
+        "marker is rejected, never offered as a rule."
         if mve_spec else ""
     )
     if mve_spec and fmt == 'EQL':
