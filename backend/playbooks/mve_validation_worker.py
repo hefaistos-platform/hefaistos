@@ -215,9 +215,8 @@ def process_validation_run(run_id: str) -> None:
                 current.is_advops_validated = is_validated
                 current.validation_summary = summary
                 current.last_validated_at = timezone.now()
-                if is_validated:
-                    current.status = MveDraft.DraftStatus.VALIDATED
-                elif current.status == MveDraft.DraftStatus.DRAFT:
+                # Corpus overlap is evidence, not analyst validation of detection performance.
+                if current.status == MveDraft.DraftStatus.DRAFT:
                     current.status = MveDraft.DraftStatus.MODELED
                 current.save(
                     update_fields=[

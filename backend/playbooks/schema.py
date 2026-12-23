@@ -1387,7 +1387,7 @@ class Query(graphene.ObjectType):
         PlaybookGraphType,
         description=(
             "Workbenches eligible as append targets for MVE export: "
-            "owned by current user and in DEPLOYED status."
+            "owned by current user and in DEVELOPMENT or TUNING status."
         ),
     )
 
@@ -1667,7 +1667,7 @@ class Query(graphene.ObjectType):
         return PlaybookGraph.objects.filter(
             organization=user.organization,
             author=user,
-            status=DetectionPlaybook.PlaybookStatus.DEPLOYED,
+            status__in=(DetectionPlaybook.PlaybookStatus.DEVELOPMENT, DetectionPlaybook.PlaybookStatus.TUNING),
         ).order_by('-updated_at')
 
     def resolve_playbook_meta(self, info):
@@ -6892,11 +6892,11 @@ class ExportMveOpenTideYaml(graphene.Mutation):
                     id=target_graph_id,
                     organization=user.organization,
                     author=user,
-                    status=DetectionPlaybook.PlaybookStatus.DEPLOYED,
+                    status__in=(DetectionPlaybook.PlaybookStatus.DEVELOPMENT, DetectionPlaybook.PlaybookStatus.TUNING),
                 ).first()
                 if not target_graph:
                     raise Exception(
-                        "Target Workbench must exist, be authored by you, and be in DEPLOYED status"
+                        "Target Workbench must exist, be authored by you, and be in DEVELOPMENT or TUNING status"
                     )
 
                 draft_tlp = normalize_tlp(draft.tlp_classification)

@@ -119,7 +119,7 @@ def compile_velocity_detection(draft) -> Dict[str, Any]:
         },
         "chain_sequence": chain,
         "response_routing": {
-            "severity": "CRITICAL" if getattr(draft, "is_advops_validated", False) else "HIGH",
+            "severity": "HIGH",  # Existing default; corpus overlap is not a severity assessment.
             "mitre_d3fend": [],
             "mitre_engage": [],
         },

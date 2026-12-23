@@ -316,3 +316,12 @@ describe('missing required booleans on incomplete drafts', () => {
     expect(d).toEqual(snap);
   });
 });
+
+test('nested timing keys can be inspected, edited, and cleared independently', () => {
+  const base = legacyDraft();
+  base.timeWindowLogic = { ...base.timeWindowLogic, max_total_span_ms: 3000, max_inter_step_gap_ms: 4000 };
+  expect(draftToFormValues(base).timeNestedMaxTotalSpanMs).toBe(3000);
+  expect(draftToFormValues(base).timeMaxInterStepGapMs).toBe(4000);
+  const { variables } = run({ timeNestedMaxTotalSpanMs: '', timeMaxInterStepGapMs: '2000' }, { base, fresh: base });
+  expect(variables.timeWindowLogic).toEqual({ ...legacyDraft().timeWindowLogic, max_inter_step_gap_ms: '2000' });
+});

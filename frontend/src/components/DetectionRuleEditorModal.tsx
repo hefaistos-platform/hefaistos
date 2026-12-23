@@ -474,7 +474,7 @@ interface DetectionRuleEditorModalProps {
   standalone?: boolean;
   /**
    * Hide the "Commit to Repository" control. saveDetectionRule/saveAllDetectionRules accept autoCommit
-   * but do not act on it, so the control is a no-op; only the MVE caller opts out (default: unchanged).
+   * but do not act on it, so the control is a no-op; hidden by default.
    */
   hideAutoCommit?: boolean;
   onPublish?: (document: OpenTideRule, aiAttributions?: AIRuleAttribution[]) => Promise<void>;
@@ -597,7 +597,7 @@ export const DetectionRuleEditorModal: React.FC<DetectionRuleEditorModalProps> =
   initialOpenTideRule,
   playbookData,
   standalone = false,
-  hideAutoCommit = false,
+  hideAutoCommit = true,
   onPublish,
   onLink,
   onDuplicate,

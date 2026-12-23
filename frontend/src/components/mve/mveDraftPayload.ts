@@ -75,6 +75,8 @@ export const SECTION_FIELDS: FieldSpec[] = [
   f('timeEventField', 'timeWindowLogic', ['event_time_field'], 'string'),
   f('timeOrderingConfidence', 'timeWindowLogic', ['ordering_confidence'], 'string'),
   f('timeEnvelopeWindow', 'timeWindowLogic', ['envelope_window'], 'optionalString'),
+  f('timeNestedMaxTotalSpanMs', 'timeWindowLogic', ['max_total_span_ms'], 'optionalString'),
+  f('timeMaxInterStepGapMs', 'timeWindowLogic', ['max_inter_step_gap_ms'], 'optionalString'),
   f('baselineRequired', 'baselineStrategy', ['baseline_required'], 'bool'),
   f('baselineTypes', 'baselineStrategy', ['baseline_types'], 'stringArray'),
   f('baselineHistoricalPeriod', 'baselineStrategy', ['historical_period'], 'string'),

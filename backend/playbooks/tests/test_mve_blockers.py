@@ -88,7 +88,7 @@ class LockUsageTests(Base):
 
     def test_final_exports_take_the_lock_but_preview_does_not(self):
         self.node(1)
-        graph = PlaybookGraph.objects.create(title='W', organization=self.org, author=self.user, status='DEPLOYED',
+        graph = PlaybookGraph.objects.create(title='W', organization=self.org, author=self.user, status='DEVELOPMENT',
                                              tlp_classification=self.draft.tlp_classification)
         patcher, locked = self.spy()
         with patcher:
@@ -204,7 +204,7 @@ class ExportTimingBlockTests(Base):
         self.draft.save()
 
     def assert_blocked(self, code):
-        graph = PlaybookGraph.objects.create(title='W', organization=self.org, author=self.user, status='DEPLOYED',
+        graph = PlaybookGraph.objects.create(title='W', organization=self.org, author=self.user, status='DEVELOPMENT',
                                              tlp_classification=self.draft.tlp_classification)
         for mode, kw in (('SAVE', {}), ('PUSH_GIT', {}), ('APPEND_WORKBENCH', {'target_graph_id': graph.id}), ('PREVIEW', {})):
             with patch('playbooks.hef_publish.create_repository_commit') as git:
@@ -306,7 +306,7 @@ class WorkerLifecycleTests(Base):
 
     def test_normal_run_validates_and_runs_provider_work_outside_a_transaction(self):
         draft = self.process()
-        self.assertEqual(draft.status, 'VALIDATED')
+        self.assertEqual(draft.status, 'MODELED')
         self.assertTrue(draft.is_advops_validated)
         self.assertEqual(self.run_row.status, 'COMPLETED')
 

@@ -1927,6 +1927,8 @@ const MveWorkbenchTab: React.FC = () => {
                       name="timeEnvelopeWindow"
                       extra="Optional. Total length of the longer session that contains the detection window, as you observed it in your tests, e.g. 72h. Leave empty for a single window."
                     ><Input placeholder="72h" /></Form.Item>
+                    <Form.Item label="Nested Max Total Span (ms)" name="timeNestedMaxTotalSpanMs" extra="Optional; must agree with the draft’s Max Total Span. Leave empty to remove it."><Input inputMode="numeric" /></Form.Item>
+                    <Form.Item label="Max Inter-step Gap (ms)" name="timeMaxInterStepGapMs" extra="Optional; cannot exceed the total chain span. Leave empty to remove it."><Input inputMode="numeric" /></Form.Item>
                     <Form.Item label="Event Time Field" name="timeEventField"><Input /></Form.Item>
                     <Form.Item label="Ordering Confidence" name="timeOrderingConfidence">
                       <Select options={['high','medium','low','unknown'].map((value) => ({ value, label: value }))} />
@@ -2413,7 +2415,7 @@ const MveWorkbenchTab: React.FC = () => {
             {exportMode === 'APPEND_WORKBENCH' && (
               <Form.Item
                 name="targetGraphId"
-                label="Target Workbench (DEPLOYED + authored by you)"
+                label="Target Workbench (DEVELOPMENT or TUNING + authored by you)"
                 rules={[{ required: true, message: 'Select target workbench' }]}
               >
                 <Select
@@ -2458,7 +2460,7 @@ const MveWorkbenchTab: React.FC = () => {
               type="warning"
               showIcon
               message="Append to Workbench is a final export"
-              description="Appends this velocity chain to the target Workbench OpenTide YAML under mve_velocity_detections and marks this draft EXPORTED (immutable)."
+              description="Appends this velocity chain to the target Workbench OpenTide YAML under mve_velocity_detections and marks this draft EXPORTED (immutable). The target must be in DEVELOPMENT or TUNING and reviewed before deployment."
             />
           )}
         </Space>

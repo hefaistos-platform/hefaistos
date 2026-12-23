@@ -36,7 +36,7 @@ class MveExportGuardrailTests(TestCase):
         self._node(1)
         self._node(2, 'FEATURE', node_config={'type': 'FEATURE', 'feature_type': 'x', 'output_field': 'y', 'formula': 'dc(z)'})
         self._node(3, 'DECISION', node_config={'type': 'DECISION', 'threshold_logic': 'y>=4'})
-        graph = PlaybookGraph.objects.create(title='W', organization=self.org, author=self.user, status='DEPLOYED', tlp_classification=self.draft.tlp_classification)
+        graph = PlaybookGraph.objects.create(title='W', organization=self.org, author=self.user, status='DEVELOPMENT', tlp_classification=self.draft.tlp_classification)
         for mode, kw in (('SAVE', {}), ('PREVIEW', {}), ('APPEND_WORKBENCH', {'target_graph_id': graph.id})):
             with patch('playbooks.hef_publish.create_repository_commit') as git:
                 result = self.export(mode, **kw)
@@ -75,6 +75,32 @@ class MveExportGuardrailTests(TestCase):
         saved = self.export('SAVE')
         self.assertTrue(saved.success)
         self.draft.refresh_from_db(); self.assertEqual(self.draft.status, 'EXPORTED')
+
+    def test_corpus_overlap_does_not_raise_export_severity(self):
+        self._node(1)
+        self.draft.is_advops_validated = True
+        self.draft.save()
+        preview = self.export('PREVIEW')
+        self.assertTrue(preview.success)
+        self.assertIn('severity: HIGH', preview.yaml_text)
+        self.assertNotIn('severity: CRITICAL', preview.yaml_text)
+
+    def test_append_requires_editable_workbench(self):
+        self._node(1)
+        graph = PlaybookGraph.objects.create(title='W', organization=self.org, author=self.user,
+                                             status='DEPLOYED', tlp_classification=self.draft.tlp_classification)
+        with self.assertRaisesRegex(Exception, 'DEVELOPMENT or TUNING'):
+            self.export('APPEND_WORKBENCH', target_graph_id=graph.id)
+        self.draft.refresh_from_db(); graph.refresh_from_db()
+        self.assertEqual(self.draft.status, 'DRAFT')
+        self.assertFalse(graph.opentide_yaml)
+        graph.status = 'TUNING'
+        graph.save(update_fields=['status'])
+        result = self.export('APPEND_WORKBENCH', target_graph_id=graph.id)
+        self.assertTrue(result.success)
+        graph.refresh_from_db()
+        self.assertEqual(graph.status, 'TUNING')
+        self.assertTrue(graph.opentide_yaml['mve_velocity_detections'])
 
     # --- node validation / immutability ---
     def _add(self, **kw):

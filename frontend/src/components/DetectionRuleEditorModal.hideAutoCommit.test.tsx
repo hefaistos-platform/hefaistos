@@ -15,7 +15,7 @@ jest.mock('@apollo/client/react', () => ({ useMutation: jest.fn(), useQuery: jes
 
 // The backend SaveDetectionRule/SaveAllDetectionRules mutations accept autoCommit but never act on
 // it (commitSha is always null), so the shared "Commit to Repository" checkbox is a no-op.
-// Only the MVE caller opts out; every other caller keeps the control unchanged.
+// All callers hide the misleading control by default.
 const props = {
   visible: true,
   onClose: jest.fn(),
@@ -35,9 +35,10 @@ describe('DetectionRuleEditorModal commit control', () => {
     (useLazyQuery as jest.Mock).mockReturnValue([jest.fn()]);
   });
 
-  test('default: the existing control is still shown', () => {
+  test('default: the no-op control is hidden', () => {
     render(<DetectionRuleEditorModal {...props} />);
-    expect(screen.getByRole('checkbox', { name: /commit to repository/i })).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /commit to repository/i })).toBeNull();
+    expect(screen.queryByPlaceholderText(/commit message/i)).toBeNull();
   });
 
   test('hideAutoCommit removes the control and its message input', () => {
