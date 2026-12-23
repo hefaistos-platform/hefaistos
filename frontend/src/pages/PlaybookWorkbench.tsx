@@ -709,6 +709,7 @@ interface PlaybookGraphData {
     allowRemotePull: boolean;
     
     mitreTechnique: { id: string, techniqueId: string, name: string } | null;
+    atlasTechnique: { id: string, atlasId: string, name: string } | null;
     selectedCapabilityAbstractions: Array<{
       id: string;
       abstractionLayer: string;
