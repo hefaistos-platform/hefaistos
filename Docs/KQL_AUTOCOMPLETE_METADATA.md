@@ -26,4 +26,3 @@ a custom schema on startup, mount the JSON into the backend container and set
 `KQL_SCHEMA_FILE` to its path. Custom import is additive, not an instruction to
 delete previously imported entries. The API's data-source selector uses field
 mappings when available.
-
