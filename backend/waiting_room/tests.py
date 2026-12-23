@@ -103,7 +103,7 @@ class WaitingRoomBusinessTests(TestCase):
                 auto_enrich=False,
             )
 
-    @patch('waiting_room.schema.fetch_misp_events')
+    @patch('waiting_room.misp.fetch_misp_events')
     def test_misp_import_dedupes_by_instance_and_event(self, mock_fetch):
         mock_fetch.return_value = [
             {'id': '1001', 'info': 'Event A', 'Attribute': []},
@@ -128,7 +128,7 @@ class WaitingRoomBusinessTests(TestCase):
             1,
         )
 
-    @patch('waiting_room.schema.fetch_misp_events')
+    @patch('waiting_room.misp.fetch_misp_events')
     def test_misp_import_filters_by_required_tag(self, mock_fetch):
         mock_fetch.return_value = [
             {'id': '2001', 'info': 'Tagged Event', 'Attribute': [], 'Tag': [{'name': 'HEFAISTOS'}]},
@@ -150,6 +150,55 @@ class WaitingRoomBusinessTests(TestCase):
         self.assertEqual(result.skipped_count, 1)
         self.assertTrue(WaitingCase.objects.filter(misp_instance=self.misp, misp_event_id='2001').exists())
         self.assertFalse(WaitingCase.objects.filter(misp_instance=self.misp, misp_event_id='2002').exists())
+
+    @patch('waiting_room.misp.requests.post')
+    def test_misp_import_pages_past_ledgered_events(self, mock_post):
+        def rest_search(*args, **kwargs):
+            body = kwargs['json']
+            self.assertEqual(body['order'], 'timestamp desc')
+            first = (body['page'] - 1) * body['limit']
+            event_ids = range(first + 1, min(first + body['limit'], 30) + 1)
+            response = SimpleNamespace(raise_for_status=lambda: None)
+            response.json = lambda: {'response': [
+                {'Event': {'id': str(i), 'info': f'Event {i}', 'Tag': [{'name': 'HEFAISTOS'}]}}
+                for i in event_ids
+            ]}
+            return response
+
+        mock_post.side_effect = rest_search
+        for expected in (25, 5, 0):
+            result = ImportWaitingCasesFromMISP.mutate(
+                None, self._info(self.reviewer), misp_instance_id=self.misp.id,
+                tag='HEFAISTOS', limit=25, run_ai_enrichment=False,
+            )
+            self.assertTrue(result.success)
+            self.assertEqual(result.imported_count, expected)
+        self.assertEqual(WaitingCase.objects.filter(misp_instance=self.misp).count(), 30)
+        self.assertTrue(any(call.kwargs['json']['page'] == 2 for call in mock_post.call_args_list))
+
+    @patch('waiting_room.misp.fetch_misp_events')
+    def test_misp_import_continues_after_full_page_of_wrong_tags(self, mock_fetch):
+        mock_fetch.side_effect = [
+            [{'id': '1', 'Tag': [{'name': 'OTHER'}]}, {'id': '2', 'Tag': [{'name': 'OTHER'}]}],
+            [{'id': '3', 'Tag': [{'name': 'HEFAISTOS'}]}],
+        ]
+        result = ImportWaitingCasesFromMISP.mutate(
+            None, self._info(self.reviewer), misp_instance_id=self.misp.id,
+            tag='HEFAISTOS', limit=2, run_ai_enrichment=False,
+        )
+        self.assertEqual(result.imported_count, 1)
+        self.assertEqual(result.skipped_count, 2)
+        self.assertEqual(mock_fetch.call_args.kwargs['page'], 2)
+
+    @patch('waiting_room.misp.fetch_misp_events')
+    def test_misp_repeated_page_reports_error_instead_of_looping(self, mock_fetch):
+        mock_fetch.return_value = [{'id': '1', 'Tag': [{'name': 'OTHER'}]}]
+        with self.assertRaisesMessage(GraphQLError, 'MISP repeated a page'):
+            ImportWaitingCasesFromMISP.mutate(
+                None, self._info(self.reviewer), misp_instance_id=self.misp.id,
+                tag='HEFAISTOS', limit=1, run_ai_enrichment=False,
+            )
+        self.assertEqual(mock_fetch.call_count, 2)
 
     def test_promote_creates_workbench_and_marks_case_promoted(self):
         waiting_case = WaitingCase.objects.create(

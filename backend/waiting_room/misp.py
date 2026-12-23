@@ -166,19 +166,18 @@ def event_has_tag(event_obj: dict[str, Any], required_tag: str) -> bool:
     return target in {candidate for candidate in candidates if candidate}
 
 
-def _filter_events_by_tag(events: list[dict[str, Any]], required_tag: str) -> list[dict[str, Any]]:
-    return [event for event in events if event_has_tag(event, required_tag)]
-
-
 def fetch_misp_events(
     instance: MISPInstance,
     limit: int = 25,
     event_id: str | None = None,
     tag: str | None = None,
+    page: int = 1,
 ) -> list[dict[str, Any]]:
     body: dict[str, Any] = {
         'returnFormat': 'json',
         'limit': max(1, min(int(limit or 25), 100)),
+        'page': page,
+        'order': 'timestamp desc',
     }
     if event_id:
         body['eventid'] = str(event_id)
@@ -217,8 +216,8 @@ def fetch_misp_events(
         elif isinstance(events_container.get('Event'), dict):
             events.append(events_container['Event'])
 
-    if normalized_tag:
-        return _filter_events_by_tag(events, normalized_tag)
+    # Return the raw page: the caller enforces the tag locally and needs the
+    # unfiltered length to know whether the server has more pages.
     return events
 
 
@@ -238,7 +237,7 @@ def import_waiting_cases_from_misp(
     """
     from .models import MISPImportLedger, WaitingCase, queue_waiting_case_enrichment
 
-    events = fetch_misp_events(instance=instance, limit=limit, event_id=event_id, tag=tag)
+    page_size = max(1, min(int(limit or 25), 100))
 
     imported = 0
     skipped = 0
@@ -249,54 +248,73 @@ def import_waiting_cases_from_misp(
         MISPImportLedger.objects.filter(misp_instance=instance).values_list('misp_event_id', flat=True)
     )
 
-    for event_obj in events:
-        if normalized_tag and not event_has_tag(event_obj, normalized_tag):
-            skipped += 1
-            continue
-        normalized = normalize_misp_event(event_obj)
-        event_pk = str(normalized.get('event_id') or '').strip()
-        if not event_pk:
-            skipped += 1
-            continue
-
-        if event_pk in already_ledgered:
-            skipped += 1
-            continue
-
-        defaults = {
-            'organization': user.organization,
-            'created_by': user,
-            'source_type': WaitingCase.SourceType.MISP,
-            'title': normalized.get('title') or f'MISP Event {event_pk}',
-            'short_description': normalized.get('short_description') or '',
-            'detection_objective': normalized.get('detection_objective') or '',
-            'mapped_ttps': normalized.get('mapped_ttps') or [],
-            'estimated_detection_complexity': normalized.get('estimated_detection_complexity') or '',
-            'raw_payload': normalized.get('raw_payload') or {},
-            'status': WaitingCase.LifecycleStatus.NEW,
-        }
-        waiting_case, created = WaitingCase.objects.get_or_create(
-            misp_instance=instance,
-            misp_event_id=event_pk,
-            defaults=defaults,
+    page = 1
+    seen_pages = set()
+    while imported < page_size:
+        events = fetch_misp_events(
+            instance=instance, limit=page_size, event_id=event_id, tag=tag, page=page,
         )
-        if created:
-            imported += 1
-            created_cases.append(waiting_case)
-            MISPImportLedger.objects.get_or_create(
+        if not events:
+            break
+        # Some servers/proxies ignore the page parameter. Fail explicitly rather
+        # than loop forever or silently claim that the import is complete.
+        page_ids = frozenset(str(event.get('id') or '') for event in events)
+        if page_ids in seen_pages:
+            raise RuntimeError('MISP repeated a page of events; check restSearch pagination support.')
+        seen_pages.add(page_ids)
+        for event_obj in events:
+            if imported >= page_size:
+                break
+            if normalized_tag and not event_has_tag(event_obj, normalized_tag):
+                skipped += 1
+                continue
+            normalized = normalize_misp_event(event_obj)
+            event_pk = str(normalized.get('event_id') or '').strip()
+            if not event_pk:
+                skipped += 1
+                continue
+
+            if event_pk in already_ledgered:
+                skipped += 1
+                continue
+
+            defaults = {
+                'organization': user.organization,
+                'created_by': user,
+                'source_type': WaitingCase.SourceType.MISP,
+                'title': normalized.get('title') or f'MISP Event {event_pk}',
+                'short_description': normalized.get('short_description') or '',
+                'detection_objective': normalized.get('detection_objective') or '',
+                'mapped_ttps': normalized.get('mapped_ttps') or [],
+                'estimated_detection_complexity': normalized.get('estimated_detection_complexity') or '',
+                'raw_payload': normalized.get('raw_payload') or {},
+                'status': WaitingCase.LifecycleStatus.NEW,
+            }
+            waiting_case, created = WaitingCase.objects.get_or_create(
                 misp_instance=instance,
                 misp_event_id=event_pk,
-                defaults={
-                    'organization': user.organization,
-                    'misp_event_uuid': str(event_obj.get('uuid') or '').strip(),
-                    'waiting_case': waiting_case,
-                },
+                defaults=defaults,
             )
-            already_ledgered.add(event_pk)
-            if run_ai_enrichment:
-                queue_waiting_case_enrichment(waiting_case, user)
-        else:
-            skipped += 1
+            if created:
+                imported += 1
+                created_cases.append(waiting_case)
+                MISPImportLedger.objects.get_or_create(
+                    misp_instance=instance,
+                    misp_event_id=event_pk,
+                    defaults={
+                        'organization': user.organization,
+                        'misp_event_uuid': str(event_obj.get('uuid') or '').strip(),
+                        'waiting_case': waiting_case,
+                    },
+                )
+                already_ledgered.add(event_pk)
+                if run_ai_enrichment:
+                    queue_waiting_case_enrichment(waiting_case, user)
+            else:
+                skipped += 1
+        if event_id or len(events) < page_size:
+            break
+        page += 1
 
     return {
         'imported_count': imported,
