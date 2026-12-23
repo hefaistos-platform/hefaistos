@@ -84,9 +84,9 @@ This is strong guidance, not a hard parser-level guarantee.
    - Generate draft rule from grounded context
    - Run unified backend validation (`validate_rule_content`) for syntax + platform checks
    - If invalid, run targeted repair prompt with validation diagnostics + top grounding samples
-   - Re-validate (max 2–3 attempts)
+   - Re-validate: `AI_RULE_REPAIR_MAX_ATTEMPTS` is the maximum total validation rounds including the initial draft (default 3, clamped to 1–4; at most 2 repair calls by default). MVE specifications are not automatically repaired.
    - Compute confidence score from similarity, template trust, schema match, format match, and validation outcome
-   - Reject output when syntax is invalid or confidence remains below threshold
+   - Flag invalid syntax or rejected confidence as advisory review required. A non-empty draft still loads in the editor; flagged drafts have no AI-generation artifact, so saving them detached is allowed by the AI-specific save gate and is not captured as AI correction feedback. Review and rectify validation issues before saving or deployment. The validation gate on save applies to attached AI generation artifacts.
    - Rollout is format-gated via `AI_VALIDATION_GATE_FORMATS` (default: `KQL,SPL`)
 
 7. **Usage tracking**

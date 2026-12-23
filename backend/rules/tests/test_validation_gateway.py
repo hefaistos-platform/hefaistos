@@ -30,3 +30,14 @@ class ValidationGatewayTests(SimpleTestCase):
         )
         self.assertFalse(result['is_valid'])
         self.assertTrue(any(issue.get('code') == 'EMPTY_RULE' for issue in result['issues']))
+
+
+    def test_spl_where_with_search_marker_has_no_format_mismatch(self):
+        for text in ('index=x | where a=1', 'sourcetype=foo | where a=1', '| stats count | where count > 2'):
+            with self.subTest(text=text):
+                result = validate_rule_content(format_name='SPL', context=text)
+                self.assertFalse(any(issue.get('code') == 'FORMAT_MISMATCH' for issue in result['issues']))
+
+    def test_kql_strong_operator_precedes_spl_markers(self):
+        result = validate_rule_content(format_name='KQL', context='T | where Message == "index=x" | project Message')
+        self.assertFalse(any(issue.get('code') == 'FORMAT_MISMATCH' for issue in result['issues']))

@@ -34,6 +34,7 @@ RABBITMQ_PORT = int(os.environ.get('RABBITMQ_PORT', '5672'))
 EXCHANGE_NAME = 'hefaistos_events'
 QUEUE_NAME = 'ai_generation_tasks'
 ROUTING_KEY = 'ai.generation.requested'
+# Historical setting name: total validation attempts, including the initial generated draft.
 AI_RULE_REPAIR_MAX_ATTEMPTS = max(1, min(int(os.environ.get('AI_RULE_REPAIR_MAX_ATTEMPTS', '3')), 4))
 AI_RAG_MIN_QUALITY_SCORE = max(0, min(int(os.environ.get('AI_RAG_MIN_QUALITY_SCORE', '75')), 100))
 AI_RAG_MIN_SIMILARITY = max(0.0, min(float(os.environ.get('AI_RAG_MIN_SIMILARITY', '0.25')), 1.0))

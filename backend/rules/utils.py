@@ -347,12 +347,16 @@ def detect_rule_format(content: str) -> str:
         or '\nsequence ' in lowered
     ):
         return 'EQL'
-    if '| project' in lowered or '| where' in lowered or 'datatable' in lowered:
+    # Strong platform-specific signals take precedence over shared operators.
+    if re.search(r'\|\s*(?:project(?:-away|-keep|-rename|-reorder)?|extend|summarize)\b', lowered) or re.match(r'datatable\s*\(', lowered):
         return 'KQL'
-    # AQL heuristic: SQL-like query style used by QRadar
-    if 'select ' in lowered and ' from ' in lowered:
+    # SQL queries start with SELECT; embedded SQL in a query string is not AQL.
+    if re.match(r'select\s', lowered) and re.search(r'\sfrom\s', lowered):
         return 'AQL'
-    # SPL heuristic: typical Splunk search keywords
-    if 'index=' in lowered or 'sourcetype=' in lowered or '| stats ' in lowered or '| eval ' in lowered or '| table ' in lowered:
+    # SPL also supports | where. Check its search and pipeline markers first.
+    if re.search(r'(?:^|\s)(?:index|sourcetype)\s*=', lowered) or re.search(r'\|\s*(?:stats|eval|table)\b', lowered):
         return 'SPL'
+    # Preserve the existing fallback for KQL where-only queries.
+    if re.search(r'\|\s*where\b', lowered):
+        return 'KQL'
     return 'OTHER'
