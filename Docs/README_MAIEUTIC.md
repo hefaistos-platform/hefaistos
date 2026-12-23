@@ -211,7 +211,8 @@ locations then refer to the earlier text. The report is stored with the generati
 - **Sharing.** On a finished session you can switch on sharing in the Maieutics tab (off by default).
   Trusted peers with a suitable key can then pull the design record and your evasion answers, within
   your TLP limit. The Workbench, its rule and its conversation history are not part of it. Copies
-  you pull from a peer appear as "Imported from ...", read-only, and cannot be shared further. Details,
+  pulled from a peer appear as "Imported from ..." for administrators and analysts in the receiving
+  organization, read-only, and cannot be shared further. Details,
   key behaviour and version compatibility: [instance-sharing-tlp.md](instance-sharing-tlp.md).
 
 ## Troubleshooting

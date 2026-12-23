@@ -10,7 +10,7 @@ import {
   Node,
   Edge,
 } from '@xyflow/react';
-import { message, Tag, Alert } from 'antd';
+import { message, Tag, Alert, Select } from 'antd';
 
 import { DetectionStrategy } from '../components/playbook/DetectionStrategy';
 import { CapabilityAbstractionPanel } from '../components/playbook/CapabilityAbstractionPanel';
@@ -94,6 +94,8 @@ const GET_PLAYBOOK_GRAPH_QUERY = gql`
       
       # --- Strategy & Context ---
       mitreTechnique { id techniqueId name }
+      isReadOnly
+      requiredDataSources { id name }
       atlasTechnique { id atlasId name }
       selectedCapabilityAbstractions {
         id
@@ -680,6 +682,20 @@ const UPDATE_PLAYBOOK_NODE_COLOR_MUTATION = gql`
   }
 `;
 
+const WORKBENCH_CATALOG_SOURCES = gql`
+  query WorkbenchCatalogSources {
+    allDataSources { id name }
+  }
+`;
+
+const UPDATE_REQUIRED_SOURCES = gql`
+  mutation UpdateWorkbenchRequiredSources($graphId: UUID!, $ids: [ID!]!) {
+    updatePlaybookDetails(graphId: $graphId, requiredDataSourceIds: $ids) {
+      graph { id requiredDataSources { id name } }
+    }
+  }
+`;
+
 interface PlaybookGraphData {
   playbookGraph: {
     id: string;
@@ -688,6 +704,8 @@ interface PlaybookGraphData {
     l1PortalUrl?: string | null;
     tags: string[];
     isShared: boolean;
+    isReadOnly: boolean;
+    requiredDataSources: Array<{ id: string; name: string }>;
     allowRemotePull: boolean;
     
     mitreTechnique: { id: string, techniqueId: string, name: string } | null;
@@ -867,6 +885,12 @@ export const PlaybookWorkbench = () => {
     nextFetchPolicy: 'cache-first',
   });
 
+  const mayEditSources = !!data?.playbookGraph && !data.playbookGraph.isReadOnly &&
+    ['ADMIN', 'ANALYST', 'SUPERADMIN'].includes(data?.me?.role || '');
+  const { data: catalogSourceData, loading: catalogSourceLoading } = useQuery<{
+    allDataSources: Array<{ id: string; name: string }>;
+  }>(WORKBENCH_CATALOG_SOURCES, { skip: !mayEditSources });
+  const [updateRequiredSources, { loading: savingRequiredSources }] = useMutation(UPDATE_REQUIRED_SOURCES);
   const [createGraph] = useMutation<CreateGraphResponse>(CREATE_PLAYBOOK_GRAPH_MUTATION);
   const [updatePlaybookDetails] = useMutation(UPDATE_PLAYBOOK_DETAILS_MUTATION);
   const [updatePlaybookTags] = useMutation(UPDATE_PLAYBOOK_TAGS_MUTATION);
@@ -2445,6 +2469,28 @@ export const PlaybookWorkbench = () => {
                              onStrategyChange={handleStrategyChange}
                              ruleFormat={aiFormat === 'FREE' || aiFormat === 'EQL' ? undefined : aiFormat}
                            />
+
+                           <div className="mt-4">
+                             <label htmlFor="workbench-required-sources">Required Data Sources from Data Catalog</label>
+                             <Select
+                               id="workbench-required-sources"
+                               mode="multiple"
+                               allowClear
+                               style={{ width: '100%' }}
+                               value={(data.playbookGraph.requiredDataSources || []).map(source => source.id)}
+                               options={(mayEditSources ? catalogSourceData?.allDataSources || [] : data.playbookGraph.requiredDataSources || []).map(source => ({
+                                 value: source.id, label: source.name,
+                               }))}
+                               disabled={!mayEditSources || savingRequiredSources || catalogSourceLoading}
+                               onChange={async (ids: string[]) => {
+                                 try {
+                                   await updateRequiredSources({ variables: { graphId: playbookId, ids } });
+                                 } catch {
+                                   message.error('Unable to save required data sources.');
+                                 }
+                               }}
+                             />
+                           </div>
 
                            {resolvedWorkbenchSections.sections.capabilityLibrary.visible && (
                              <CapabilityAbstractionPanel

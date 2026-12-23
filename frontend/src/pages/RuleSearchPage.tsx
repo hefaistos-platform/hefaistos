@@ -85,6 +85,20 @@ interface RulesConnectionVars {
   after?: string;
 }
 
+const HIGHLIGHT_COLORS = ['yellow', '#e0f2ff', '#dcfce7', 'none'];
+export function safeHighlightColor(value: string | null): string {
+  return value && HIGHLIGHT_COLORS.includes(value) ? value : 'yellow';
+}
+
+export function highlightRuleText(text: string | null | undefined, term: string, insensitive: boolean, color: string) {
+  const value = text || '';
+  if (!term || color === 'none') return value;
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return value.split(new RegExp(`(${escaped})`, insensitive ? 'gi' : 'g')).map((part, index) =>
+    index % 2 ? <mark key={index} style={{ backgroundColor: safeHighlightColor(color) }}>{part}</mark> : part
+  );
+}
+
 export const RuleSearchPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -96,7 +110,7 @@ export const RuleSearchPage: React.FC = () => {
   const initialTags = (searchParams.get('tags') || '').split(',').filter(Boolean);
   const initialTechnique = searchParams.get('technique') || '';
   const initialCI = (searchParams.get('ci') || '1') === '1';
-  const initialHL = searchParams.get('hl') || 'yellow';
+  const initialHL = safeHighlightColor(searchParams.get('hl'));
 
   const [searchTerm, setSearchTerm] = useState(initialText);
   const [author, setAuthor] = useState(initialAuthor);
@@ -110,7 +124,7 @@ export const RuleSearchPage: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
   const [deletingRuleId, setDeletingRuleId] = useState<string | null>(null);
 
-  const [loadRules, { loading, error, data }] = useLazyQuery<RulesConnectionData, RulesConnectionVars>(
+  const [loadRules, { loading, error, data, fetchMore }] = useLazyQuery<RulesConnectionData, RulesConnectionVars>(
     RULES_CONNECTION_QUERY
   );
   const [loadCurrentUser, userQuery] = useLazyQuery<{ me: CurrentUser }>(CURRENT_USER_QUERY);
@@ -152,7 +166,6 @@ export const RuleSearchPage: React.FC = () => {
             message.success(result.deleteDetectionRule.message || 'Rule deleted successfully');
             // Refresh the search results
             const vars = buildSearchVars(undefined);
-            setAfter(undefined);
             loadRules({ variables: vars });
           } else {
             message.error(result?.deleteDetectionRule?.message || 'Failed to delete rule');
@@ -168,7 +181,6 @@ export const RuleSearchPage: React.FC = () => {
 
   // Debounce effect: trigger the search only after the user stops typing
   const [pageSize] = useState<number>(48);
-  const [after, setAfter] = useState<string | undefined>(undefined);
 
   const buildSearchVars = useCallback((cursor?: string): RulesConnectionVars => ({
     text: searchTerm || undefined,
@@ -183,7 +195,6 @@ export const RuleSearchPage: React.FC = () => {
   }), [searchTerm, author, repositoryId, status, tags, techniqueId, sort, pageSize]);
 
   const handleRefresh = useCallback(() => {
-    setAfter(undefined);
     loadRules({ variables: buildSearchVars(undefined) });
   }, [buildSearchVars, loadRules]);
 
@@ -198,7 +209,6 @@ export const RuleSearchPage: React.FC = () => {
         techniqueId: techniqueId || undefined,
         sort: sort || undefined,
         first: pageSize,
-        after,
       };
       loadRules({ variables: vars });
       const nextParams: Record<string, string> = {};
@@ -214,14 +224,27 @@ export const RuleSearchPage: React.FC = () => {
       setSearchParams(nextParams);
     }, 500);
     return () => clearTimeout(handler);
-  }, [searchTerm, author, repositoryId, status, sort, tags, techniqueId, caseInsensitive, highlightColor, pageSize, after, loadRules, setSearchParams]);
+  }, [searchTerm, author, repositoryId, status, sort, tags, techniqueId, caseInsensitive, highlightColor, pageSize, loadRules, setSearchParams]);
 
   // Simple load more handler (increment offset)
   const handleLoadMore = () => {
     const nextCursor = data?.rulesConnection?.pageInfo?.endCursor || undefined;
     if (!nextCursor) return;
-    setAfter(nextCursor);
-    loadRules({ variables: buildSearchVars(nextCursor) });
+    if (loading) return;
+    void fetchMore({
+      variables: buildSearchVars(nextCursor),
+      updateQuery: (previous, { fetchMoreResult }) => {
+        if (!fetchMoreResult) return previous;
+        const oldEdges = previous.rulesConnection.edges;
+        const seen = new Set(oldEdges.map(({ node }) => node.id));
+        return {
+          rulesConnection: {
+            ...fetchMoreResult.rulesConnection,
+            edges: [...oldEdges, ...fetchMoreResult.rulesConnection.edges.filter(({ node }) => !seen.has(node.id))],
+          },
+        };
+      },
+    }).catch(() => message.error('Unable to load additional rules.'));
   };
 
   return (
@@ -315,7 +338,7 @@ export const RuleSearchPage: React.FC = () => {
             options={(tagsQuery.data?.allTags || []).map(t => ({ label: t.name, value: t.name }))}
           />
           <Typography.Link onClick={() => {
-            setSearchTerm(''); setAuthor(''); setRepositoryId(undefined); setStatus([]); setSort('UPDATED_DESC'); setTags([]); setTechniqueId(''); setAfter(undefined);
+            setSearchTerm(''); setAuthor(''); setRepositoryId(undefined); setStatus([]); setSort('UPDATED_DESC'); setTags([]); setTechniqueId('');
             setCaseInsensitive(true); setHighlightColor('yellow');
             setSearchParams({ ci: '1', hl: 'yellow' });
           }}>
@@ -350,15 +373,8 @@ export const RuleSearchPage: React.FC = () => {
             }}
           >
               {(data?.rulesConnection?.edges || []).map(({ node: rule }) => {
-                const highlight = (text?: string | null) => {
-                  if (!text) return '';
-                  if (!searchTerm) return text;
-                  const safe = searchTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                  const flags = caseInsensitive ? 'gi' : 'g';
-                  const re = new RegExp(`(${safe})`, flags);
-                  const styleAttr = highlightColor === 'none' ? '' : ` style="background:${highlightColor}"`;
-                  return text.replace(re, `<mark${styleAttr}>$1</mark>`);
-                };
+                const highlight = (text?: string | null) =>
+                  highlightRuleText(text, searchTerm, caseInsensitive, highlightColor);
                 const canDelete = canDeleteRule(rule);
                 return (
               <Card
@@ -368,7 +384,7 @@ export const RuleSearchPage: React.FC = () => {
                 style={{ borderLeft: '4px solid #1677ff' }}
                 title={
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start', gap: 8 }}>
-                    <Link to={`/rules/${rule.id}`} dangerouslySetInnerHTML={{ __html: highlight(rule.title) }} style={{ flex: 1 }} />
+                    <Link to={`/rules/${rule.id}`} style={{ flex: 1 }}>{highlight(rule.title)}</Link>
                     {canDelete && (
                       <Button
                         type="text"
@@ -397,7 +413,7 @@ export const RuleSearchPage: React.FC = () => {
                 )}
                   <Typography.Paragraph style={{ margin: 0 }}>
                     {rule.description ? (
-                      <span dangerouslySetInnerHTML={{ __html: highlight(rule.description) }} />
+                      <span>{highlight(rule.description)}</span>
                     ) : (
                       'No description available.'
                     )}

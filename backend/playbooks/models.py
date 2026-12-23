@@ -400,6 +400,10 @@ class PlaybookGraph(models.Model):
     author = models.ForeignKey(CustomUser, on_delete=models.SET_NULL, null=True)
     status = models.CharField(max_length=20, default='IDEA')
     
+    required_data_sources = models.ManyToManyField(
+        'data_catalog.DataSource', related_name='workbenches', blank=True,
+    )
+
     # Visual Artifact
     png_snapshot = models.ImageField(upload_to='playbook_graphs/', blank=True, null=True)
     

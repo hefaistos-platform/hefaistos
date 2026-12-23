@@ -140,10 +140,12 @@ def _require_org_context(user):
     return org
 
 
-def _compute_mgmt_cave_stats_payload(org, last_30d):
+def _compute_mgmt_cave_stats_payload(org, last_30d, as_of=None):
     # --- ACH ---
     from ach.models import ACHAnalysis
     ach_qs = ACHAnalysis.objects.filter(owner__organization=org)
+    if as_of is not None:
+        ach_qs = ach_qs.filter(created_at__lt=as_of)
     ach_by_status = []
     for status in ['RESEARCH', 'FINISHED', 'APPROVED']:
         count = ach_qs.filter(status=status).count()
@@ -152,6 +154,8 @@ def _compute_mgmt_cave_stats_payload(org, last_30d):
     # --- AdvOps ---
     from advops.models import ADVOPSReport
     advops_qs = ADVOPSReport.objects.filter(organization=org)
+    if as_of is not None:
+        advops_qs = advops_qs.filter(created_at__lt=as_of)
     advops_by_status = []
     for status in ['IDEA', 'RESEARCH', 'DEVELOPMENT', 'APPROVED', 'TESTING', 'DEPLOYED', 'TUNING']:
         count = advops_qs.filter(status=status).count()
@@ -166,6 +170,8 @@ def _compute_mgmt_cave_stats_payload(org, last_30d):
     # platform, so DEPLOYED workbenches represent active rules.
     from playbooks.models import PlaybookGraph
     wb_qs = PlaybookGraph.objects.filter(organization=org)
+    if as_of is not None:
+        wb_qs = wb_qs.filter(created_at__lt=as_of)
     wb_by_status = []
     for status in ['IDEA', 'RESEARCH', 'DEVELOPMENT', 'REVIEW', 'APPROVED', 'TESTING', 'DEPLOYED', 'TUNING']:
         count = wb_qs.filter(status=status).count()
@@ -178,6 +184,8 @@ def _compute_mgmt_cave_stats_payload(org, last_30d):
     # --- Rules ---
     from rules.models import DetectionRule
     rules_qs = DetectionRule.objects.filter(organization=org)
+    if as_of is not None:
+        rules_qs = rules_qs.filter(created_at__lt=as_of)
 
     return {
         'ach': {

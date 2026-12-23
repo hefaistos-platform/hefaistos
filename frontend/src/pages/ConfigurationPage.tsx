@@ -2347,9 +2347,11 @@ export const SystemUpdateTab: React.FC<{ isSuperuser: boolean }> = ({ isSuperuse
         <ol className="list-decimal ml-5 text-sm space-y-1">
           <li>SSH to your server.</li>
           <li>Run <code>cd &lt;hefaistos_home_directory&gt;</code>.</li>
-          <li>Run <code>git pull</code>.</li>
-          <li><code>docker compose down --remove-orphans && docker compose build --pull && docker compose --profile workers --profile obs --profile devtools up -d && docker compose --profile batch run --rm migrate</code></li>
-          <li>You are done, congratulations.</li>
+          <li>Ensure the checkout is clean, on the intended release branch, and that backups are current.</li>
+          <li>Run <code>git pull --ff-only</code> and stop if it fails.</li>
+          <li>Run <code>docker compose pull &amp;&amp; docker compose --profile workers --profile obs --profile devtools --profile batch build</code>.</li>
+          <li>Run <code>docker compose --profile batch run --rm migrate &amp;&amp; docker compose --profile workers --profile obs --profile devtools up -d --remove-orphans</code>.</li>
+          <li>Verify service health and the installed version before resuming normal operation.</li>
         </ol>
 
         <Space>

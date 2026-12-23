@@ -39,6 +39,16 @@ class MaieuticLifecycleTests(TestCase):
             self.assertIsNone(lc.get_visible_draft(other, d.id), other.username)
             self.assertEqual(lc.list_visible_drafts(other).count(), 0)
 
+    def test_finished_import_visible_to_same_organization_only_and_locked(self):
+        d = lc.create_draft(self.author)
+        MaieuticDraft.objects.filter(pk=d.pk).update(status='FINISHED', imported_from='Peer instance')
+        for user in (self.peer, self.org_admin):
+            self.assertEqual(lc.get_visible_draft(user, d.id).id, d.id)
+            self.assertEqual(lc.list_visible_drafts(user).count(), 1)
+            with self.assertRaises(lc.MaieuticError):
+                lc.update_draft(d.id, user, name='hijack')
+        self.assertIsNone(lc.get_visible_draft(self.foreign_admin, d.id))
+
     def test_peer_cannot_update_someone_elses_session(self):
         d = lc.create_draft(self.author)
         with self.assertRaises(lc.MaieuticError):

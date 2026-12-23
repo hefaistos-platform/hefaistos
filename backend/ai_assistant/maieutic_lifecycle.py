@@ -5,6 +5,7 @@ mutation forgetting a check. Behaviour for users: Docs/README_MAIEUTIC.md, Sessi
 """
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from playbooks.utils.tlp import normalize_tlp
@@ -32,14 +33,15 @@ def _is_org_admin(user) -> bool:
 
 
 def get_visible_draft(user, draft_id):
-    """Author-only visibility. Admins and superusers do NOT see other users' sessions."""
-    return MaieuticDraft.objects.filter(
-        id=draft_id, organization=user.organization, author=user,
-    ).first()
+    """Private authored drafts and finished imported records in the same organization."""
+    return list_visible_drafts(user).filter(id=draft_id).first()
 
 
 def list_visible_drafts(user):
-    return MaieuticDraft.objects.filter(organization=user.organization, author=user)
+    visibility = Q(author=user)
+    if getattr(user, 'role', '') in ('ADMIN', 'ANALYST'):
+        visibility |= Q(status=MaieuticDraft.Status.FINISHED) & ~Q(imported_from='')
+    return MaieuticDraft.objects.filter(organization=user.organization).filter(visibility)
 
 
 def can_delete(user, draft: MaieuticDraft) -> bool:

@@ -5,7 +5,9 @@ Run this once per month (e.g. on the 1st) via cron or a scheduled task:
     python manage.py capture_monthly_snapshot
 
 It will store a MonthlyReportSnapshot for the previous calendar month so that
-the historical trend queries have data to display.
+the historical trend queries have data to display. For a retrospective backfill,
+creation timestamps exclude newer objects, but mutable status/priority and deleted
+objects cannot be reconstructed without an earlier historical snapshot.
 """
 from django.core.management.base import BaseCommand
 from django.utils import timezone
@@ -48,7 +50,7 @@ class Command(BaseCommand):
         import calendar
         last_day = calendar.monthrange(year, month)[1]
         snapshot_date = now.replace(year=year, month=month, day=last_day,
-                                    hour=23, minute=59, second=59, microsecond=0)
+                                    hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
         last_30d = snapshot_date - timedelta(days=30)
 
         orgs = Organization.objects.all()
@@ -64,7 +66,7 @@ class Command(BaseCommand):
                     skipped_count += 1
                     continue
 
-            payload = _compute_mgmt_cave_stats_payload(org, last_30d)
+            payload = _compute_mgmt_cave_stats_payload(org, last_30d, as_of=snapshot_date)
             MonthlyReportSnapshot.objects.update_or_create(
                 organization=org,
                 year=year,

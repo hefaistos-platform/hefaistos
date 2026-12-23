@@ -92,6 +92,20 @@ class SystemUpdateApiTests(TestCase):
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.data.get('running_job_id'), 'job-1')
 
+    def test_container_starts_are_refused_in_both_modes(self):
+        self.client.force_authenticate(user=self.superuser)
+        service = SystemUpdateService()
+        with patch('core.system_update_api_views.get_system_update_service', return_value=service), \
+                patch('core.system_update_service.Path.exists', return_value=True), \
+                patch('core.system_update_service.subprocess.Popen') as popen, \
+                patch('core.system_update_service.threading.Thread') as thread:
+            for force in (False, True):
+                response = self.client.post('/api/system/config/update/start', {'force': force}, format='json')
+                self.assertEqual(response.status_code, 409)
+                self.assertIn('Docker host', response.data['detail'])
+            popen.assert_not_called()
+            thread.assert_not_called()
+
     def test_status_and_logs_endpoints_return_expected_payload(self):
         self.client.force_authenticate(user=self.superuser)
         fake_service = _FakeService()
@@ -116,17 +130,29 @@ class SystemUpdateServiceTests(TestCase):
         default_cmds = [' '.join(step.command) for step in service._command_steps(force=False)]
         force_cmds = [' '.join(step.command) for step in service._command_steps(force=True)]
 
-        self.assertEqual(default_cmds, [
+        prefix = [
+            f'git -c safe.directory={service.repo_root} fetch origin',
+            f'git -c safe.directory={service.repo_root} merge --ff-only @{{upstream}}',
             'docker compose pull',
+            'docker compose --profile workers --profile obs --profile devtools --profile batch build',
+        ]
+        suffix = [
             'docker compose --profile batch run --rm migrate',
-            'docker compose --profile workers --profile obs --profile devtools up -d --build --remove-orphans',
-        ])
-        self.assertEqual(force_cmds, [
-            'docker compose down --remove-orphans',
-            'docker compose pull',
-            'docker compose --profile workers --profile obs --profile devtools up -d --build --remove-orphans',
-            'docker compose --profile batch run --rm migrate',
-        ])
+            'docker compose --profile workers --profile obs --profile devtools up -d --remove-orphans',
+        ]
+        self.assertEqual(default_cmds, prefix + suffix)
+        self.assertEqual(force_cmds, prefix + ['docker compose down --remove-orphans'] + suffix)
+
+    def test_running_in_container_cannot_start_self_destructive_update(self):
+        service = SystemUpdateService()
+        with patch('core.system_update_service.Path.exists', return_value=True), \
+                patch.object(service, '_resolve_compose_base_command') as compose:
+            can_update, reason, _ = service._check_update_capability()
+            self.assertFalse(can_update)
+            self.assertIn('Docker host', reason)
+            compose.assert_not_called()
+            with self.assertRaises(RuntimeError):
+                service.start_update(actor_id='1', actor_username='root', force=True)
 
     def test_single_flight_lock_raises_conflict(self):
         service = SystemUpdateService()

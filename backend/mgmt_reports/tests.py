@@ -110,3 +110,32 @@ class MgmtReportsQueryTests(SimpleTestCase):
         cache_set_mock.assert_called_once()
         self.assertEqual(result.ach.total, 8)
         self.assertEqual(result.workbench.total, 7)
+
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from organizations.models import Organization
+from mgmt_reports.models import ReportMailingList
+
+
+class MailingListEligibilityTests(TestCase):
+    def test_explicit_unsubscribe_survives_login_save_and_role_transitions(self):
+        org = Organization.objects.create(name='Mailing list org')
+        user = get_user_model().objects.create_user(username='reporter', organization=org, role='REVIEWER')
+        entry = ReportMailingList.objects.get(user=user)
+        self.assertTrue(entry.is_subscribed)
+        entry.is_subscribed = False
+        entry.save()
+        user.save(update_fields=['last_login'])
+        entry.refresh_from_db()
+        self.assertFalse(entry.is_subscribed)
+        user.role = 'ANALYST'
+        user.save(update_fields=['role'])
+        user.role = 'REVIEWER'
+        user.save(update_fields=['role'])
+        entry.refresh_from_db()
+        self.assertTrue(entry.is_subscribed)
+        user.role = 'ANALYST'
+        user.save(update_fields=['role'])
+        entry.refresh_from_db()
+        self.assertFalse(entry.is_subscribed)

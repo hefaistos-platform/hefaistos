@@ -9,6 +9,7 @@ Requires EMAIL_HOST / EMAIL_HOST_USER to be configured in settings.
 import calendar
 
 from django.core.mail import EmailMessage
+from django.db import models
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
@@ -27,7 +28,7 @@ Detection Workbenches: {wb_total} total  ({wb_active} actively deployed)
 Detection Rules:    {rules_total} total  ({rules_active} active)
 
 Log in to the MGMT Cave to view the full interactive report and AI insights:
-{frontend_url}/mgmt-cave
+{frontend_url}/mgmt/cave
 
 ---
 You are receiving this email because you are listed as a report subscriber.
@@ -56,7 +57,6 @@ class Command(BaseCommand):
         from datetime import timedelta
         from django.conf import settings as django_settings
         from mgmt_reports.models import MonthlyReportSnapshot, ReportMailingList
-        from mgmt_reports.schema import _compute_mgmt_cave_stats_payload
 
         now = timezone.now()
         if options['year'] and options['month']:
@@ -71,23 +71,23 @@ class Command(BaseCommand):
         frontend_url = getattr(django_settings, 'FRONTEND_URL', 'https://localhost')
 
         subscribed = ReportMailingList.objects.filter(
-            is_subscribed=True
-        ).select_related('user', 'organization')
+            is_subscribed=True, user__role__in=('ADMIN', 'REVIEWER'),
+        ).filter(user__organization_id=models.F('organization_id')).select_related('user', 'organization')
 
         sent_count = 0
         for entry in subscribed:
             user = entry.user
             org = entry.organization
 
-            # Try to get the stored snapshot; fall back to live computation
+            # Never label current data as a past month.
             snap = MonthlyReportSnapshot.objects.filter(
                 organization=org, year=year, month=month
             ).first()
             if snap:
                 stats = snap.stats_json
             else:
-                last_30d = now - timedelta(days=30)
-                stats = _compute_mgmt_cave_stats_payload(org, last_30d)
+                self.stderr.write(self.style.WARNING(f'Missing snapshot for {org} {month_label}; skipping report.'))
+                continue
 
             body = _REPORT_EMAIL_BODY_TEMPLATE.format(
                 username=user.get_full_name() or user.username,

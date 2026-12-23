@@ -161,6 +161,10 @@ class SystemUpdateConflictError(Exception):
         self.job_id = job_id
 
 
+class SystemUpdateUnavailableError(RuntimeError):
+    """The runtime cannot safely perform an update."""
+
+
 class SystemUpdateService:
     DEFAULT_STEP_TIMEOUT_SECONDS = 20 * 60
     DEFAULT_OVERALL_TIMEOUT_SECONDS = 60 * 60
@@ -222,6 +226,12 @@ class SystemUpdateService:
         return None, '; '.join(reasons) if reasons else 'docker compose command probe failed'
 
     def _check_update_capability(self) -> tuple[bool, str, list[str] | None]:
+        # A thread inside a service being replaced cannot supervise its own
+        # replacement or persist results across restart. Until an independent
+        # updater exists, fail closed instead of taking the installation down.
+        if Path('/.dockerenv').exists() or Path('/run/.containerenv').exists():
+            return False, 'In-container updates are disabled: update from the Docker host. See Docs/SYSTEM_IN_APP_UPDATE.md.', None
+
         compose_file = self.repo_root / 'docker-compose.yml'
         if not compose_file.exists():
             compose_file = self.repo_root / 'docker-compose.yaml'
@@ -324,17 +334,18 @@ class SystemUpdateService:
         def compose(*args: str) -> list[str]:
             return [*cmd, *args]
 
-        if force:
-            return [
-                UpdateStep('compose_down', compose('down', '--remove-orphans'), self.DEFAULT_STEP_TIMEOUT_SECONDS),
-                UpdateStep('compose_pull', compose('pull'), self.DEFAULT_STEP_TIMEOUT_SECONDS),
-                UpdateStep('compose_up', compose('--profile', 'workers', '--profile', 'obs', '--profile', 'devtools', 'up', '-d', '--build', '--remove-orphans'), self.DEFAULT_STEP_TIMEOUT_SECONDS),
-                UpdateStep('compose_migrate', compose('--profile', 'batch', 'run', '--rm', 'migrate'), self.DEFAULT_STEP_TIMEOUT_SECONDS),
-            ]
-        return [
+        source = [
+            UpdateStep('git_fetch', ['git', '-c', f'safe.directory={self.repo_root}', 'fetch', 'origin'], self.DEFAULT_STEP_TIMEOUT_SECONDS),
+            UpdateStep('git_update', ['git', '-c', f'safe.directory={self.repo_root}', 'merge', '--ff-only', '@{upstream}'], self.DEFAULT_STEP_TIMEOUT_SECONDS),
             UpdateStep('compose_pull', compose('pull'), self.DEFAULT_STEP_TIMEOUT_SECONDS),
+            UpdateStep('compose_build', compose('--profile', 'workers', '--profile', 'obs', '--profile', 'devtools', '--profile', 'batch', 'build'), self.DEFAULT_STEP_TIMEOUT_SECONDS),
+        ]
+        if force:
+            source.append(UpdateStep('compose_down', compose('down', '--remove-orphans'), self.DEFAULT_STEP_TIMEOUT_SECONDS))
+        return [
+            *source,
             UpdateStep('compose_migrate', compose('--profile', 'batch', 'run', '--rm', 'migrate'), self.DEFAULT_STEP_TIMEOUT_SECONDS),
-            UpdateStep('compose_up', compose('--profile', 'workers', '--profile', 'obs', '--profile', 'devtools', 'up', '-d', '--build', '--remove-orphans'), self.DEFAULT_STEP_TIMEOUT_SECONDS),
+            UpdateStep('compose_up', compose('--profile', 'workers', '--profile', 'obs', '--profile', 'devtools', 'up', '-d', '--remove-orphans'), self.DEFAULT_STEP_TIMEOUT_SECONDS),
         ]
 
     def _append_log(self, job: SystemUpdateJob, line: str):
@@ -502,7 +513,7 @@ class SystemUpdateService:
 
             capability, reason, compose_base = self._check_update_capability()
             if not capability or compose_base is None:
-                raise RuntimeError(f'Update capability is unavailable: {reason}')
+                raise SystemUpdateUnavailableError(f'Update capability is unavailable: {reason}')
 
             mode = 'force' if force else 'default'
             job_id = str(uuid.uuid4())

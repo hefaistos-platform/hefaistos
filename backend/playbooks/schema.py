@@ -968,6 +968,7 @@ class PlaybookGraphType(DjangoObjectType):
 
     # Notes, attached playbooks, and PNG snapshot URL
     notes = graphene.String()
+    required_data_sources = graphene.List(DataSourceType)
     playbooks = graphene.List(PlaybookType)
     pngSnapshotUrl = graphene.String()
     graph_image_url = graphene.String()
@@ -1152,6 +1153,11 @@ class PlaybookGraphType(DjangoObjectType):
 
     def resolve_notes(self, info):
         return self.notes
+
+    def resolve_required_data_sources(self, info):
+        if self.organization_id != info.context.user.organization_id:
+            return self.required_data_sources.none()
+        return self.required_data_sources.filter(organization_id=self.organization_id)
 
     def resolve_playbooks(self, info):
         return self.playbooks.all()
@@ -3700,7 +3706,7 @@ class UpdatePlaybookDetails(graphene.Mutation):
         threat_surface = graphene.JSONString()
 
         # Data sources (Analyst can add via Use Logic)
-        required_data_source_ids = graphene.List(graphene.ID, description="List of DataSource IDs to attach to related Playbooks")
+        required_data_source_ids = graphene.List(graphene.ID, description="List of DataSource IDs required by this Workbench")
         
         # D3FEND Techniques
         d3fend_technique_ids = graphene.List(graphene.String, description="List of D3FEND technique IDs (e.g., D3-LFP)")
@@ -3709,6 +3715,7 @@ class UpdatePlaybookDetails(graphene.Mutation):
 
     @staticmethod
     @role_required([Roles.ADMIN, Roles.ANALYST])
+    @transaction.atomic
     def mutate(root, info, **kwargs):
         graph_id = kwargs.get('graph_id')
         user = info.context.user
@@ -3717,6 +3724,13 @@ class UpdatePlaybookDetails(graphene.Mutation):
             graph = PlaybookGraph.objects.get(pk=graph_id, organization=user.organization)
         except PlaybookGraph.DoesNotExist:
             raise Exception("Graph not found")
+
+        # Validate before any other writes. Reject unknown or foreign-tenant IDs.
+        if 'required_data_source_ids' in kwargs:
+            ids = {str(value) for value in (kwargs.get('required_data_source_ids') or [])}
+            sources = list(DataSource.objects.filter(id__in=ids, organization=user.organization))
+            if {str(source.pk) for source in sources} != ids:
+                raise ValueError("Unknown or unavailable required data source.")
 
         if 'detection_rule_format' in kwargs:
             rule_format = str(kwargs['detection_rule_format'] or '').upper()
@@ -3904,20 +3918,11 @@ class UpdatePlaybookDetails(graphene.Mutation):
                         soar_changed_sections.append(section_name)
                         break
 
-        # 4. Required Data Sources: update on any linked DetectionPlaybooks
+        # 4. Required Data Sources: persist even when no DetectionPlaybook is linked.
         if 'required_data_source_ids' in kwargs:
-            ids = [str(x) for x in (kwargs.get('required_data_source_ids') or [])]
-            if ids:
-                try:
-                    from data_catalog.models import DataSource
-                    sources = list(DataSource.objects.filter(id__in=ids, organization=user.organization))
-                    # Attach to all playbooks linked to this graph
-                    for pb in graph.playbooks.all():
-                        pb.required_data_sources.set(sources)
-                        pb.save(update_fields=['updated_at']) if hasattr(pb, 'updated_at') else pb.save()
-                except Exception:
-                    # Do not block update on DS errors
-                    pass
+            graph.required_data_sources.set(sources)
+            for pb in graph.playbooks.filter(organization=user.organization):
+                pb.required_data_sources.set(sources)
 
         if 'selected_capability_abstraction_ids' in kwargs:
             selected_ids = [str(x) for x in (kwargs.get('selected_capability_abstraction_ids') or [])]

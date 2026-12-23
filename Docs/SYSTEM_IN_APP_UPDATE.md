@@ -1,6 +1,6 @@
-# In-App System Update (Superuser Only)
+# System Update and Version Checks (Superuser Only)
 
-HEFAISTOS now supports a system-wide in-app update workflow from Configuration → **System Update**.
+HEFAISTOS supports version comparison and host-side upgrade instructions from Configuration → **System Update**.
 
 ## Security model
 
@@ -8,24 +8,30 @@ HEFAISTOS now supports a system-wide in-app update workflow from Configuration �
 - Organization admin roles are not sufficient.
 - Update attempts are audit-logged with actor, mode, time, and outcome.
 
-## Command sequences
+## Containerized installations: update from the Docker host
 
-Default mode (lower downtime):
+A Compose backend container cannot replace itself reliably: its update thread and
+in-memory job state would be lost. In-app update starts are therefore disabled
+inside containers until a separately supervised updater is available. The UI
+still supports the version check. From the Docker host, first ensure that your
+local checkout is clean, backups are current, and you are on the intended
+release branch. Then run:
 
-1. `docker compose pull`
-2. `docker compose --profile batch run --rm migrate`
-3. `docker compose --profile workers --profile obs --profile devtools up -d --build --remove-orphans`
+1. `git fetch origin`
+2. `git merge --ff-only @{upstream}`
+3. `docker compose pull`
+4. `docker compose --profile workers --profile obs --profile devtools --profile batch build`
+5. `docker compose --profile batch run --rm migrate`
+6. `docker compose --profile workers --profile obs --profile devtools up -d --remove-orphans`
 
-Force mode (recovery; downtime expected):
-
-1. `docker compose down --remove-orphans`
-2. `docker compose pull`
-3. `docker compose --profile workers --profile obs --profile devtools up -d --build --remove-orphans`
-4. `docker compose --profile batch run --rm migrate`
+For force recovery only, run `docker compose down --remove-orphans` after
+the successful build and before migration. This causes downtime. Check the
+services are healthy afterwards and compare the running version with the
+intended repository version. Do not ignore a failed step.
 
 ## Runtime behavior and safety
 
-- Jobs run asynchronously in background threads.
+- Legacy API jobs outside containers run asynchronously in background threads. Containerized deployments must use the host guide above.
 - Single-flight lock is enforced; concurrent start attempts return `409 Conflict`.
 - Step logs are captured and returned via job log API.
 - Basic secret redaction is applied to logged command output.

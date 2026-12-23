@@ -7,6 +7,7 @@ from rest_framework.response import Response
 
 from core.system_update_service import (
     SystemUpdateConflictError,
+    SystemUpdateUnavailableError,
     emit_update_audit_event,
     get_system_update_service,
 )
@@ -79,6 +80,12 @@ def system_update_start(request):
             {'detail': conflict_message, 'running_job_id': exc.job_id},
             status=status.HTTP_409_CONFLICT,
         )
+    except SystemUpdateUnavailableError as exc:
+        emit_update_audit_event(
+            request=request, user=request.user, action='start', outcome='failure',
+            reason=str(exc), mode=mode, status_code=status.HTTP_409_CONFLICT,
+        )
+        return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
     except Exception as exc:
         error_message = 'Failed to queue update job due to an internal error.'
         emit_update_audit_event(

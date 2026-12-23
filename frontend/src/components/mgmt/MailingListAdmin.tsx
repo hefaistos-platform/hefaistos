@@ -130,7 +130,7 @@ export const MailingListAdmin: React.FC = () => {
       </Title>
       <Paragraph type="secondary">
         Admin and Reviewer users are automatically subscribed when their account is created.
-        You can manually remove or re-subscribe users below. Reports are sent on the 1st of each
+        You can manually remove or re-subscribe users below. Reports can be scheduled by an operator on the 1st of each
         month via the <Text code>send_monthly_reports</Text> management command.
       </Paragraph>
 

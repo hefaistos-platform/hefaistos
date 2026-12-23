@@ -48,75 +48,21 @@ describe('SystemUpdateTab', () => {
     expect(screen.queryByRole('button', { name: /update now/i })).not.toBeInTheDocument();
   });
 
-  test('starts update job with force mode after confirmation', async () => {
-    const confirmMock = jest.spyOn(window, 'confirm').mockReturnValue(true);
-    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith('/api/system/config/update/check')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            current_version: '1.0.0',
-            local_version: '1.0.0',
-            repository: {
-              version: '1.0.1',
-              source: 'git origin/main:VERSION',
-              checked_at: '2026-01-01T00:00:00Z',
-              error: null,
-            },
-            update_available: true,
-            build: { commit: 'abc123' },
-            update_capability: { can_update: true, reason: 'ok' },
-            running_job_id: null,
-          }),
-        } as Response);
-      }
-      if (url.endsWith('/api/system/config/update/start')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ job_id: 'job-1', status: 'PENDING', mode: 'force' }),
-        } as Response);
-      }
-      if (url.endsWith('/api/system/config/update/jobs/job-1')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ id: 'job-1', mode: 'force', status: 'RUNNING', summary: { success: false } }),
-        } as Response);
-      }
-      if (url.includes('/api/system/config/update/jobs/job-1/logs')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ logs: [{ ts: '2026-01-01T00:00:00Z', line: 'Pulled' }], total: 1 }),
-        } as Response);
-      }
-      return Promise.reject(new Error(`Unexpected fetch URL: ${url}`));
-    });
-
-    render(
-      <App>
-        <SystemUpdateTab isSuperuser={true} />
-      </App>
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText(/Installed Version \(local\)/i)).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByRole('switch'));
-    fireEvent.click(screen.getByRole('button', { name: /update now/i }));
-
-    await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:8000/api/system/config/update/start',
-        expect.objectContaining({
-          method: 'POST',
-          body: JSON.stringify({ force: true }),
-        })
-      );
-    });
-
-    expect(confirmMock).toHaveBeenCalled();
-    confirmMock.mockRestore();
+  test('offers host-only upgrade instructions, never an in-container update button', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        current_version: '1.0.0', local_version: '1.0.0',
+        repository: { version: '1.0.1' }, update_available: true,
+        update_capability: { can_update: false, reason: 'Update from Docker host' },
+      }),
+    } as Response);
+    render(<App><SystemUpdateTab isSuperuser={true} /></App>);
+    await waitFor(() => expect(screen.getByText('1.0.1')).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: /update now/i })).toBeNull();
+    expect(screen.getByText('git pull --ff-only')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /check versions/i }));
+    expect(fetchMock.mock.calls.every(([url]) => String(url).endsWith('/update/check'))).toBe(true);
     fetchMock.mockRestore();
   });
 
