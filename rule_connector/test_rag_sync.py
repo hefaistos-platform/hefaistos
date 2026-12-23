@@ -243,8 +243,33 @@ def test_jsonl_mismatched_explicit_language_fails_in_strict_mode():
     )
 
 
+def test_undated_templates_have_stable_hashes():
+    for path, content in (
+        ('data-kql/sample.jsonl', '{"title":"Undated","query":"DeviceProcessEvents | take 1"}\n'),
+        ('data-kql/sample.kql', 'DeviceProcessEvents | take 1'),
+    ):
+        first, _ = _collect_single_file(content, relative_path=path)
+        second, _ = _collect_single_file(content, relative_path=path)
+        assert len(first) == len(second) == 1
+        assert first[0]['payload']['content_hash'] == second[0]['payload']['content_hash']
+        assert first[0]['payload']['verified_at'] == second[0]['payload']['verified_at'] == ''
+
+
+def test_strict_language_error_rejects_entire_file():
+    templates, statuses = _collect_single_file(
+        '{"title":"Valid","query":"DeviceProcessEvents | take 1"}\n'
+        '{"language":"SPL","title":"Wrong","query":"index=foo | stats count"}\n',
+    )
+    assert templates == []
+    assert len(statuses) == 1
+    assert statuses[0]['ingestion_status'] == 'FAILED'
+    assert 'Strict language validation failed' in statuses[0]['error_message']
+
+
 def run_tests():
     tests = [
+        test_undated_templates_have_stable_hashes,
+        test_strict_language_error_rejects_entire_file,
         test_jsonl_line_delimited_ingests,
         test_json_document_fallback_ingests_multiline_object,
         test_json_document_fallback_ingests_bom_prefixed_json,

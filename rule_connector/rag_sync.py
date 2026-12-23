@@ -358,7 +358,7 @@ def _normalize_jsonl_template(
     source_ref = f"{source_path}:{line_no}"
     golden_template = _coerce_bool(entry.get('golden_template'), default=True)
     approved_by = str(entry.get('approved_by') or entry.get('author') or 'hefaistos-rag-sync').strip()
-    verified_at = str(entry.get('verified_at') or '').strip() or datetime.now(timezone.utc).isoformat()
+    verified_at = str(entry.get('verified_at') or '').strip()
     format_version = str(entry.get('format_version') or entry.get('schema_version') or '1.0').strip()
     quality_score = _coerce_quality_score(entry.get('quality_score'), default=90 if golden_template else 80)
 
@@ -532,7 +532,7 @@ def _normalize_query_template(
     schema_context = {}
     golden_template = True
     approved_by = 'hefaistos-rag-sync'
-    verified_at = datetime.now(timezone.utc).isoformat()
+    verified_at = ''
     quality_score = _coerce_quality_score(None, default=88)
     format_version = '1.0'
     content_hash = _compute_content_hash(
@@ -807,8 +807,6 @@ def collect_templates_from_repo(
                     warning_parts.append('Parsed as JSON document fallback (non-JSONL format).')
                 if invalid_json_lines > 0:
                     warning_parts.append(f"Skipped {invalid_json_lines} invalid JSONL line(s).")
-                if strict_language_errors:
-                    warning_parts.append(f"Skipped {len(strict_language_errors)} strict-language row(s).")
                 warning_message = ' '.join(warning_parts)
                 if not file_language_counts:
                     file_language_counts = {

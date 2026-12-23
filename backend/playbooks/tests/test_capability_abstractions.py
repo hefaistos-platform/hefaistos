@@ -467,3 +467,82 @@ class CapabilityAbstractionGraphQLTests(GraphQLTestCase):
                 ("powershell.exe", "T1059.001"),
             },
         )
+
+
+    def test_editability_matches_create_update_roles(self):
+        query = """{ capabilityAbstractions { id isEditable } }"""
+        for role, expected in (("VIEWER", False), ("REVIEWER", False), ("ANALYST", True), ("ADMIN", True)):
+            self.user.role = role
+            self.user.save(update_fields=["role"])
+            response = self.query(query)
+            self.assertResponseNoErrors(response)
+            entries = {item["id"]: item["isEditable"] for item in
+                       json.loads(response.content)["data"]["capabilityAbstractions"]}
+            self.assertEqual(entries[str(self.org_entry.id)], expected)
+            self.assertFalse(entries[str(self.shared_entry.id)])
+
+    def test_analyst_cannot_create_approved_or_promote_to_approved(self):
+        response = self.query("""
+            mutation { createCapabilityAbstraction(techniqueId: "T1218.005",
+                abstractionLayer: "TOOL", componentArtifact: "Unreviewed",
+                reviewStatus: "APPROVED", allowRemotePull: true) {
+                capabilityAbstraction { id }
+            } }
+        """)
+        self.assertIn("errors", json.loads(response.content))
+        mutation = """
+            mutation($id: UUID!) { updateCapabilityAbstraction(
+                capabilityAbstractionId: $id, reviewStatus: "APPROVED", allowRemotePull: true) {
+                capabilityAbstraction { id reviewStatus }
+            } }
+        """
+        response = self.query(mutation, variables={"id": str(self.org_entry.id)})
+        self.assertIn("errors", json.loads(response.content))
+        self.client.force_login(self.admin_user)
+        response = self.query(mutation, variables={"id": str(self.org_entry.id)})
+        self.assertResponseNoErrors(response)
+        self.org_entry.refresh_from_db()
+        self.assertEqual(self.org_entry.review_status, "APPROVED")
+
+    def test_analyst_changes_invalidate_approval(self):
+        self.org_entry.review_status = "APPROVED"
+        self.org_entry.allow_remote_pull = True
+        self.org_entry.save()
+        response = self.query("""
+            mutation($id: UUID!) { updateCapabilityAbstraction(
+                capabilityAbstractionId: $id, componentArtifact: "Changed",
+                reviewStatus: "APPROVED") {
+                capabilityAbstraction { reviewStatus }
+            } }
+        """, variables={"id": str(self.org_entry.id)})
+        self.assertResponseNoErrors(response)
+        self.org_entry.refresh_from_db()
+        self.assertEqual(self.org_entry.review_status, "DRAFT")
+
+    def test_snapshot_role_and_payload_validation(self):
+        import base64
+        from unittest.mock import patch
+        mutation = """
+            mutation($id: UUID!, $png: String!) {
+                setPlaybookGraphSnapshot(graphId: $id, pngBase64: $png) {
+                    playbookGraph { id }
+                }
+            }
+        """
+        png = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode()
+        with patch("django.db.models.fields.files.FieldFile.save") as save:
+            self.user.role = "VIEWER"
+            self.user.save(update_fields=["role"])
+            response = self.query(mutation, variables={"id": str(self.graph.id), "png": png})
+            self.assertIn("errors", json.loads(response.content))
+            save.assert_not_called()
+            self.user.role = "ANALYST"
+            self.user.save(update_fields=["role"])
+            for invalid in ("not-base64", base64.b64encode(b"hello").decode(),
+                            "A" * (4 * ((5 * 1024 * 1024 + 2) // 3) + 4)):
+                response = self.query(mutation, variables={"id": str(self.graph.id), "png": invalid})
+                self.assertIn("errors", json.loads(response.content))
+            save.assert_not_called()
+            response = self.query(mutation, variables={"id": str(self.graph.id), "png": png})
+            self.assertResponseNoErrors(response)
+            save.assert_called_once()

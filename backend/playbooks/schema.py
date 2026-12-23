@@ -674,6 +674,20 @@ class MitreMobileTechniqueType(DjangoObjectType):
         fields = "__all__"
 
 
+def _can_review_capability(user):
+    return bool(
+        user and not user.is_anonymous and not is_bot_auditor_user(user)
+        and (user.role == Roles.ADMIN or user.is_staff or user.is_superuser)
+    )
+
+
+def _can_edit_capability(user):
+    return bool(
+        user and not user.is_anonymous and not is_bot_auditor_user(user)
+        and (_can_review_capability(user) or user.role == Roles.ANALYST)
+    )
+
+
 class CapabilityAbstractionType(DjangoObjectType):
     tlp_classification = graphene.String()
     technique = graphene.Field(MitreAttackTechniqueType)
@@ -711,8 +725,7 @@ class CapabilityAbstractionType(DjangoObjectType):
     def resolve_is_editable(self, info):
         user = info.context.user
         return bool(
-            user
-            and not user.is_anonymous
+            _can_edit_capability(user)
             and self.organization_id
             and self.organization_id == getattr(user.organization, 'id', None)
         )
@@ -2653,6 +2666,8 @@ class CreateCapabilityAbstraction(graphene.Mutation):
         valid_review_statuses = {choice[0] for choice in CapabilityAbstraction.ReviewStatus.choices}
         if review_status not in valid_review_statuses:
             raise Exception("Invalid review status")
+        if review_status != CapabilityAbstraction.ReviewStatus.DRAFT and not _can_review_capability(user):
+            raise Exception("Only administrators can review or approve capability abstractions")
 
         column_value = (kwargs.get('column') or '').upper()
         valid_columns = {choice[0] for choice in CapabilityAbstraction.Column.choices}
@@ -2709,13 +2724,20 @@ class UpdateCapabilityAbstraction(graphene.Mutation):
         except CapabilityAbstraction.DoesNotExist:
             raise Exception("Capability abstraction not found")
 
-        if capability.organization_id != getattr(user.organization, 'id', None):
+        if not capability.organization_id or capability.organization_id != getattr(user.organization, 'id', None):
             raise Exception("Only organization-scoped capability abstractions can be edited")
 
         valid_layers = {choice[0] for choice in CapabilityAbstraction.AbstractionLayer.choices}
         valid_review_statuses = {choice[0] for choice in CapabilityAbstraction.ReviewStatus.choices}
         valid_columns = {choice[0] for choice in CapabilityAbstraction.Column.choices}
         dirty = False
+        review_fields = (
+            'abstraction_layer', 'component_artifact', 'adversary_purpose',
+            'common_evasions', 'expected_observables', 'applicable_telemetry',
+            'detection_value', 'robustness_level', 'column', 'allow_remote_pull',
+            'tlp_classification',
+        )
+        original_values = {field: getattr(capability, field) for field in review_fields}
 
         if 'abstraction_layer' in kwargs and kwargs['abstraction_layer'] is not None:
             layer = kwargs['abstraction_layer'].upper()
@@ -2747,6 +2769,10 @@ class UpdateCapabilityAbstraction(graphene.Mutation):
             review_status = kwargs['review_status'].upper()
             if review_status not in valid_review_statuses:
                 raise Exception("Invalid review status")
+            if (review_status != capability.review_status
+                    and review_status != CapabilityAbstraction.ReviewStatus.DRAFT
+                    and not _can_review_capability(user)):
+                raise Exception("Only administrators can review or approve capability abstractions")
             capability.review_status = review_status
             dirty = True
 
@@ -2757,6 +2783,11 @@ class UpdateCapabilityAbstraction(graphene.Mutation):
         if 'tlp_classification' in kwargs and kwargs['tlp_classification'] is not None:
             capability.tlp_classification = normalize_tlp(kwargs['tlp_classification'])
             dirty = True
+
+        if not _can_review_capability(user) and any(
+            getattr(capability, field) != original_values[field] for field in review_fields
+        ):
+            capability.review_status = CapabilityAbstraction.ReviewStatus.DRAFT
 
         if dirty:
             capability.version += 1
@@ -2781,7 +2812,7 @@ class DeleteCapabilityAbstraction(graphene.Mutation):
         except CapabilityAbstraction.DoesNotExist:
             raise Exception("Capability abstraction not found")
 
-        if capability.organization_id != getattr(user.organization, 'id', None):
+        if not capability.organization_id or capability.organization_id != getattr(user.organization, 'id', None):
             raise Exception("Only organization-scoped capability abstractions can be deleted")
         if capability.source_kind != CapabilityAbstraction.SourceKind.CUSTOM or capability.is_baseline:
             raise Exception("Only custom capability abstractions can be deleted")
@@ -2801,6 +2832,7 @@ class SetPlaybookGraphSnapshot(graphene.Mutation):
         description = "Sets or updates the PNG snapshot for a graph."
 
     @staticmethod
+    @role_required([Roles.ADMIN, Roles.ANALYST])
     def mutate(root, info, graph_id, png_base64, **kwargs):
         import base64
         from django.core.files.base import ContentFile
@@ -2819,7 +2851,17 @@ class SetPlaybookGraphSnapshot(graphene.Mutation):
         else:
             data = png_base64
 
-        decoded = base64.b64decode(data)
+        max_bytes = 5 * 1024 * 1024
+        if len(data) > 4 * ((max_bytes + 2) // 3):
+            raise Exception("PNG snapshot exceeds 5 MB limit")
+        try:
+            decoded = base64.b64decode(data, validate=True)
+        except (ValueError, TypeError):
+            raise Exception("Invalid snapshot encoding")
+        if len(decoded) > max_bytes:
+            raise Exception("PNG snapshot exceeds 5 MB limit")
+        if not decoded.startswith(b'\x89PNG\r\n\x1a\n'):
+            raise Exception("Snapshot must be a PNG image")
         filename = f"graph_{graph.id}.png"
         graph.png_snapshot.save(filename, ContentFile(decoded), save=True)
 

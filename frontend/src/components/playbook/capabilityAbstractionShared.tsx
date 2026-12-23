@@ -222,6 +222,7 @@ export function getColumnLabel(column?: string): string {
 }
 
 interface CapabilityAbstractionFormModalProps {
+  canReview?: boolean;
   open: boolean;
   editingEntry: CapabilityAbstractionEntry | null;
   defaultTechniqueId?: string;
@@ -236,6 +237,7 @@ interface CapabilityAbstractionFormModalProps {
 
 export const CapabilityAbstractionFormModal: React.FC<CapabilityAbstractionFormModalProps> = ({
   open,
+  canReview = false,
   editingEntry,
   defaultTechniqueId,
   techniqueOptions,
@@ -287,6 +289,7 @@ export const CapabilityAbstractionFormModal: React.FC<CapabilityAbstractionFormM
       onCancel={onCancel}
       onOk={async () => {
         const values = await form.validateFields();
+        if (!canReview) delete values.reviewStatus;
         await onSave(values);
       }}
       okButtonProps={{ loading: saving }}
@@ -351,7 +354,7 @@ export const CapabilityAbstractionFormModal: React.FC<CapabilityAbstractionFormM
           <Switch />
         </Form.Item>
         <Form.Item name="reviewStatus" label="Review status">
-          <Select options={REVIEW_STATUS_OPTIONS} />
+          <Select disabled={!canReview} options={REVIEW_STATUS_OPTIONS} />
         </Form.Item>
       </Form>
     </Modal>

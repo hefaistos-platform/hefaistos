@@ -111,7 +111,7 @@ Language is resolved in **strict mode**:
 - Explicit row metadata (`language`, `format`, `rule_format`, etc.), or
 - Language-scoped dataset path / extension (for example `data-kql`, `data-eql`, `data-spl`, `data-wazuh`, `.kql`, `.eql`, `.spl`)
 
-Strict behavior:
+Strict behavior (a single strict-language error rejects the entire JSONL file, including otherwise valid rows):
 
 - Ambiguous JSONL rows (no language metadata and no language-scoped path) fail ingestion
 - JSONL rows with explicit language that mismatches dataset language fail ingestion

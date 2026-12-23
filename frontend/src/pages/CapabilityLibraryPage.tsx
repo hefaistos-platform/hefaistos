@@ -24,6 +24,7 @@ const { Paragraph, Text, Title } = Typography;
 
 const CAPABILITY_LIBRARY_PAGE_QUERY = gql`
   query CapabilityLibraryPageData {
+    me { role isStaff isSuperuser organization { id } }
     capabilityAbstractions(includeBaseline: true) {
       id
       abstractionLayer
@@ -54,6 +55,7 @@ const CAPABILITY_LIBRARY_PAGE_QUERY = gql`
       id
       title
       status
+      organization { id }
       selectedCapabilityAbstractions {
         id
       }
@@ -65,10 +67,12 @@ type PlaybookUsage = {
   id: string;
   title: string;
   status: string;
+  organization?: { id: string };
   selectedCapabilityAbstractions?: Array<{ id: string }>;
 };
 
 type CapabilityLibraryPageData = {
+  me?: { role: string; isStaff?: boolean; isSuperuser?: boolean; organization?: { id: string } };
   capabilityAbstractions: CapabilityAbstractionEntry[];
   allPlaybookGraphs: PlaybookUsage[];
 };
@@ -157,10 +161,13 @@ export const CapabilityLibraryPage: React.FC = () => {
     }, 250);
   };
 
+  const canReview = !!(data?.me?.role === "ADMIN" || data?.me?.isStaff || data?.me?.isSuperuser);
+  const canEdit = canReview || data?.me?.role === "ANALYST";
   const entries = data?.capabilityAbstractions || [];
   const usageByCapabilityId = useMemo(() => {
     const map = new Map<string, string[]>();
     for (const graph of data?.allPlaybookGraphs || []) {
+      if (!data?.me?.organization?.id || graph.organization?.id !== data.me.organization.id) continue;
       for (const entry of graph.selectedCapabilityAbstractions || []) {
         const next = map.get(entry.id) || [];
         next.push(graph.title || graph.id);
@@ -168,7 +175,7 @@ export const CapabilityLibraryPage: React.FC = () => {
       }
     }
     return map;
-  }, [data?.allPlaybookGraphs]);
+  }, [data?.allPlaybookGraphs, data?.me?.organization?.id]);
 
   const techniqueOptions = useMemo(
     () => buildTechniqueOptions(entries, attackTechniquesData?.allAttackTechniques || []),
@@ -348,7 +355,7 @@ export const CapabilityLibraryPage: React.FC = () => {
         render: (_value: unknown, row: CapabilityLibraryRow) => row.organizationName || 'Unknown',
       },
       {
-        title: 'Used by',
+        title: 'Used by (your organization)',
         key: 'usedBy',
         width: 110,
         render: (_value: unknown, row: CapabilityLibraryRow) => row.usedByCount,
@@ -383,7 +390,7 @@ export const CapabilityLibraryPage: React.FC = () => {
               style={{ width: 360 }}
             />
             <Button onClick={() => refetch()}>Refresh</Button>
-            <Button type="primary" onClick={openCreateModal}>Add Capability Abstraction</Button>
+            {canEdit && <Button type="primary" onClick={openCreateModal}>Add Capability Abstraction</Button>}
           </Space>
         }
       >
@@ -562,7 +569,7 @@ export const CapabilityLibraryPage: React.FC = () => {
               </Descriptions.Item>
             </Descriptions>
 
-            <Card size="small" title={`Used by (${usageByCapabilityId.get(selectedEntry.id)?.length || 0})`}>
+            <Card size="small" title={`Used by in your organization (${usageByCapabilityId.get(selectedEntry.id)?.length || 0})`}>
               {(usageByCapabilityId.get(selectedEntry.id) || []).length > 0 ? (
                 <Space direction="vertical" size={4}>
                   {(usageByCapabilityId.get(selectedEntry.id) || []).map((title) => (
@@ -591,6 +598,7 @@ export const CapabilityLibraryPage: React.FC = () => {
       </Drawer>
 
       <CapabilityAbstractionFormModal
+        canReview={canReview}
         open={isFormOpen}
         editingEntry={editingEntry}
         defaultTechniqueId={techniqueFilter}

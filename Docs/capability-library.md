@@ -66,6 +66,8 @@ If available in your UI build, Workbench may expose a non-invasive **Open in Cap
 In **Configuration → Instance Sharing**, select **Capability Abstraction Library**
 as the scope for an inbound API key or a remote peer. **All** includes this library.
 
+Only administrators can set an entry to Reviewed or Approved. Analyst changes to entry content or sharing settings reset the entry to Draft.
+
 To share an entry, edit it in Capability Library, set its review status to
 **Approved**, and enable **Allow remote pull**. Both conditions are required, and the entry must fit the key’s Required TLP
 Classification maximum.

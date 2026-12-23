@@ -633,6 +633,7 @@ export const CapabilityAbstractionPanel: React.FC<CapabilityAbstractionPanelProp
       </Space>
 
       <CapabilityAbstractionFormModal
+        canReview={userRole === "ADMIN" || userRole === "SUPERADMIN"}
         open={isModalOpen}
         editingEntry={editingEntry}
         defaultTechniqueId={techniqueId || filterTechniqueId}
