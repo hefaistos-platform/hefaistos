@@ -63,7 +63,7 @@ class MgmtReportsQueryTests(SimpleTestCase):
         cached_payload = {
             'ach': {'total': 1, 'created_last_30d': 1, 'by_status': [{'status': 'RESEARCH', 'count': 1}]},
             'advops': {'total': 2, 'created_last_30d': 1, 'by_status': [], 'by_priority': []},
-            'workbench': {'total': 3, 'created_last_30d': 1, 'by_status': [], 'by_robustness': []},
+            'workbench': {'total': 3, 'created_last_30d': 1, 'by_status': [{'status': 'DEPLOYED', 'count': 2}], 'by_robustness': []},
             'rules': {
                 'total': 4,
                 'created_last_30d': 1,
@@ -81,6 +81,7 @@ class MgmtReportsQueryTests(SimpleTestCase):
         cache_get_mock.assert_called_once()
         compute_mock.assert_not_called()
         self.assertEqual(result.ach.total, 1)
+        self.assertEqual(result.workbench.active_count, 2)
         self.assertEqual(result.rules.total, 4)
 
     def test_mgmt_stats_computes_and_caches_on_cache_miss(self):

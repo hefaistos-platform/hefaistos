@@ -116,7 +116,11 @@ def _payload_to_stats_type(payload):
         workbench=WorkbenchStatsType(
             total=payload['workbench']['total'],
             created_last_30d=payload['workbench']['created_last_30d'],
-            active_count=payload['workbench']['active_count'],
+            # Older cached/snapshot payloads lack this derived field.
+            active_count=payload['workbench'].get('active_count', next((
+                row['count'] for row in payload['workbench']['by_status']
+                if row['status'] == 'DEPLOYED'
+            ), None)),
             by_status=[StatusCount(status=i['status'], count=i['count']) for i in payload['workbench']['by_status']],
             by_robustness=[StatusCount(status=i['status'], count=i['count']) for i in payload['workbench']['by_robustness']],
         ),
