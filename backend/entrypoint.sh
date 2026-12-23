@@ -20,7 +20,11 @@ fi
 
 echo "Running Django migrations..."
 python manage.py migrate --no-input
-python manage.py populate_kql_metadata
+if [ -n "${KQL_SCHEMA_FILE:-}" ]; then
+    python manage.py populate_kql_metadata --schema-file "$KQL_SCHEMA_FILE"
+else
+    python manage.py populate_kql_metadata
+fi
 
 echo "Ensuring connector_svc JWT token is generated..."
 python manage.py generate_connector_token --no-color --quiet 2>/dev/null || true

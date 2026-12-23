@@ -73,7 +73,7 @@ export const TestRunRecord: React.FC<{ playbookId?: string }> = ({ playbookId })
       </div>
       <textarea
         className="w-full h-20 mt-3 p-3 border border-gray-300 rounded text-sm"
-        placeholder="Notes (artifacts observed, rule ID, correlation IDs)"
+        placeholder="Notes (test name, prerequisites, artifacts observed, rule ID, correlation IDs)"
         value={notes}
         onChange={(e) => setNotes(e.target.value)}
       />

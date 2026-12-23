@@ -125,6 +125,12 @@ def main():
     # 1) Run migrations with retry (DB may not be ready immediately)
     run_migrations_with_retry()
 
+    # Seed offline KQL metadata after the database schema is available.
+    kql_seed_args = [sys.executable, "manage.py", "populate_kql_metadata"]
+    if os.getenv("KQL_SCHEMA_FILE"):
+        kql_seed_args.extend(["--schema-file", os.environ["KQL_SCHEMA_FILE"]])
+    run(kql_seed_args)
+
     # 2) Collect static files for nginx-served admin and GraphiQL assets.
     collect_static_assets()
 
