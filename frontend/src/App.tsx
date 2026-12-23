@@ -1,3 +1,4 @@
+import D3fendMatrixPage from "./pages/D3fendMatrixPage";
 import RuleEditorPage from './pages/RuleEditorPage';
 import { useParams as useRuleEditorParams } from 'react-router-dom';
 import React from 'react';
@@ -104,6 +105,7 @@ const AppRoutes = () => {
                 <Route path="/kb/article/:articleId" element={<KBArticleDetailPage />} />
                 <Route path="/kb/edit/:articleId" element={<EditKBArticlePage />} />
                 <Route path="/coverage" element={<CoverageMapPage />} />
+                <Route path="/coverage/d3fend" element={<D3fendMatrixPage />} />
                 <Route path="/repos" element={<RepoListPage />} />
                 <Route path="/repos/new" element={<CreateRepoPage />} />
                 <Route path="/repos/edit/:repoId" element={<EditRepoPage />} />

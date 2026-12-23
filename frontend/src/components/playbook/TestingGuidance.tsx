@@ -119,8 +119,6 @@ export const TestingGuidance: React.FC<TestingProps> = ({ data, onChange, playbo
   }), []);
 
   const [selectedAtomicId, setSelectedAtomicId] = useState<string>(atomicTests[0]?.id || '');
-  const [targetPreset, setTargetPreset] = useState<'local' | 'lab' | 'remote'>('local');
-  const [customHost, setCustomHost] = useState('lab-win-01');
   const [prereqs, setPrereqs] = useState({ toolkit: false, perms: false, network: false });
   const [atomicTestName, setAtomicTestName] = useState('');
 
@@ -134,12 +132,6 @@ export const TestingGuidance: React.FC<TestingProps> = ({ data, onChange, playbo
     const tid = data.techniqueId || 'TXXXX';
     const baseName = atomicTestName.trim();
     const base = baseName ? `Invoke-AtomicTest ${tid} -AtomicTestName "${baseName}"` : `Invoke-AtomicTest ${tid}`;
-    if (targetPreset === 'remote' && customHost) {
-      return `${base} -ComputerName ${customHost} -Cred (Get-Credential)`;
-    }
-    if (targetPreset === 'lab' && customHost) {
-      return `${base} -ComputerName ${customHost}`;
-    }
     return base;
   };
 
@@ -223,31 +215,7 @@ export const TestingGuidance: React.FC<TestingProps> = ({ data, onChange, playbo
             <span className="text-sm font-semibold text-gray-700">Parameterized Run Helper</span>
             <span className="text-[11px] text-gray-500">Safer execution</span>
           </div>
-          <label className="block text-[12px] font-semibold text-gray-700 mb-1">Target preset</label>
-          <div className="flex gap-2 mb-3">
-            {['local','lab','remote'].map((p) => (
-              <button
-                key={p}
-                onClick={() => setTargetPreset(p as any)}
-                className={`px-3 py-2 rounded border text-xs font-semibold ${
-                  targetPreset === p ? 'border-blue-500 text-blue-700 bg-blue-50' : 'border-gray-200 text-gray-700'
-                }`}
-              >
-                {p === 'local' ? 'Local dev box' : p === 'lab' ? 'Test lab host' : 'Remote (WinRM/SSH)'}
-              </button>
-            ))}
-          </div>
-          {(targetPreset === 'lab' || targetPreset === 'remote') && (
-            <div className="mb-3">
-              <label className="block text-[12px] font-semibold text-gray-700 mb-1">Host / alias</label>
-              <input
-                className="w-full px-3 py-2 border border-gray-300 rounded text-sm"
-                value={customHost}
-                onChange={(e) => setCustomHost(e.target.value)}
-                placeholder="lab-win-01"
-              />
-            </div>
-          )}
+          <p className="text-xs text-gray-600 mb-3">Use a controlled local test environment. Remote execution is not generated here.</p>
           <div className="mb-3">
             <label className="block text-[12px] font-semibold text-gray-700 mb-1">Prerequisites</label>
             <div className="space-y-2 text-sm text-gray-700">
@@ -270,7 +238,6 @@ export const TestingGuidance: React.FC<TestingProps> = ({ data, onChange, playbo
           </div>
           <div className="flex gap-2">
             <button className="px-4 py-2 bg-blue-600 text-white text-xs font-semibold rounded" onClick={copyCommand}>Copy command</button>
-            <button className="px-4 py-2 bg-white border border-gray-300 text-xs font-semibold rounded" onClick={() => alert('Log run manually after execution')}>Log run</button>
           </div>
         </div>
 

@@ -20,6 +20,7 @@ fi
 
 echo "Running Django migrations..."
 python manage.py migrate --no-input
+python manage.py populate_kql_metadata
 
 echo "Ensuring connector_svc JWT token is generated..."
 python manage.py generate_connector_token --no-color --quiet 2>/dev/null || true

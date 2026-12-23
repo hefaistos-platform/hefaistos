@@ -11,6 +11,8 @@ class TestSuperuserDeletePermissions(SimpleTestCase):
         user = SimpleNamespace(
             is_anonymous=False,
             is_superuser=is_superuser,
+            is_staff=False,
+            username="admin",
             id="admin-1",
         )
         return SimpleNamespace(context=SimpleNamespace(user=user))
@@ -47,3 +49,27 @@ class TestSuperuserDeletePermissions(SimpleTestCase):
         self.assertTrue(result.ok)
         mock_get.assert_called_once_with(id="an-1")
         analysis.delete.assert_called_once()
+
+
+class ACHWriteBoundaryTests(SimpleTestCase):
+    def info(self, role="ANALYST"):
+        return SimpleNamespace(context=SimpleNamespace(user=SimpleNamespace(
+            is_anonymous=False, is_superuser=False, is_staff=False,
+            is_service_account=False, username="analyst", id=1,
+            role=role, organization="org-a",
+        )))
+
+    def test_viewer_cannot_create_analysis(self):
+        from ach.schema import CreateACHAnalysis
+        from django.core.exceptions import PermissionDenied
+        with self.assertRaises(PermissionDenied):
+            CreateACHAnalysis().mutate(self.info("VIEWER"), title="Denied")
+
+    @patch("ach.schema.DataSource.objects.get")
+    @patch("ach.schema.ACHAnalysis.objects.get")
+    def test_evidence_foreign_source_is_rejected(self, analysis_get, source_get):
+        from ach.schema import AddEvidence, DataSource
+        source_get.side_effect = DataSource.DoesNotExist()
+        with self.assertRaisesMessage(Exception, "Data source not found"):
+            AddEvidence().mutate(self.info(), analysis_id="a", content="Evidence", data_source_id="foreign")
+        source_get.assert_called_once_with(id="foreign", organization="org-a")

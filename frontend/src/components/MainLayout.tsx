@@ -122,6 +122,7 @@ export const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }
     if (location.pathname.startsWith('/mgmt/users')) return 'config';
     if (location.pathname.startsWith('/mgmt/cave')) return 'mgmt-cave';
     if (location.pathname.startsWith('/mgmt/superuser')) return 'superuser';
+    if (location.pathname.startsWith('/coverage/d3fend')) return 'd3fend';
     if (location.pathname.startsWith('/coverage')) return 'coverage';
     if (location.pathname.startsWith('/catalog')) return 'catalog';
     if (location.pathname.startsWith('/playbooks')) return 'playbooks';
@@ -155,6 +156,7 @@ export const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }
       { key: 'capability-library', icon: <PartitionOutlined />, label: 'Capability Library', onClick: () => navigate('/capability-library') },
       { key: 'catalog', icon: <DatabaseOutlined />, label: 'Data Catalog', onClick: () => navigate('/catalog') },
       { key: 'coverage', icon: <HeatMapOutlined />, label: 'Coverage Map', onClick: () => navigate('/coverage') },
+      { key: 'd3fend', icon: <HeatMapOutlined />, label: 'D3FEND Coverage', onClick: () => navigate('/coverage/d3fend') },
       { key: 'tools-dld', icon: <RadarChartOutlined />, label: 'Logic Deconstructor', onClick: () => navigate('/tools/dld') },
       { key: 'kb', icon: <BookOutlined />, label: 'Knowledge Base', onClick: () => navigate('/kb') },
       { key: 'pain-points', icon: <ExclamationCircleOutlined />, label: 'Pain Points', onClick: () => navigate('/pain-points') },

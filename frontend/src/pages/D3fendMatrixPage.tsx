@@ -1,3 +1,4 @@
+import D3fendGapAnalysis from "../components/D3fendGapAnalysis";
 import React, { useState } from 'react';
 import { Card, Table, Tag, Input, Select, Spin, Alert, Typography, Space, Button, Tooltip } from 'antd';
 import { SearchOutlined, FilterOutlined, DownloadOutlined } from '@ant-design/icons';
@@ -27,6 +28,7 @@ const D3FEND_COVERAGE_MATRIX = gql`
 
 const D3fendMatrixPage: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
+  const [gapTechnique, setGapTechnique] = useState('');
   const [selectedTactic, setSelectedTactic] = useState<string>('all');
   
   const { loading, error, data, refetch } = useQuery(D3FEND_COVERAGE_MATRIX);
@@ -249,6 +251,11 @@ const D3fendMatrixPage: React.FC = () => {
           showIcon
         />
       )}
+    <Card title="ATT&CK defensive gap analysis">
+        <Input.Search placeholder="Enter ATT&CK technique ID" enterButton="Analyze"
+          onSearch={(value) => setGapTechnique(value.trim().toUpperCase())} />
+        {gapTechnique && <D3fendGapAnalysis attackTechniqueId={gapTechnique} />}
+      </Card>
     </div>
   );
 };

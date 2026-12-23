@@ -251,3 +251,24 @@ class ADVOPSMutationRoleCheckTests(SimpleTestCase):
                     PushADVOPSReportToMISP.mutate(
                         None, None, self._make_info(role), id="rep-1"
                     )
+
+
+class ReportInputValidationTests(SimpleTestCase):
+    def test_rejects_unknown_status_and_priority(self):
+        from graphql import GraphQLError
+        from .schema import _validate_report_choices
+        for field in ("status", "priority"):
+            with self.subTest(field=field), self.assertRaises(GraphQLError):
+                _validate_report_choices(SimpleNamespace(**{field: "BOGUS"}))
+
+    def test_valid_choices(self):
+        from .schema import _validate_report_choices
+        _validate_report_choices(SimpleNamespace(status="IDEA", priority="MEDIUM"))
+
+    def test_infrastructure_parser_ignores_filename_and_email_domain(self):
+        from .misp_integration import parse_infrastructure_summary
+        values = {(item["type"], item["value"]) for item in parse_infrastructure_summary(
+            "payload.dll invoice.docx bob@example.com EXAMPLE.ORG https://example.net/path"
+        )}
+        self.assertEqual(values, {("email-src", "bob@example.com"), ("domain", "example.org"),
+                                  ("url", "https://example.net/path")})

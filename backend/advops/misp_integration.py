@@ -166,14 +166,15 @@ class MISPClient:
                         logger.info(f"Successfully created MISP event with ID: {event_id}")
                         
                         # Add MITRE galaxies if provided
+                        failed_patterns = []
                         if mitre_patterns:
                             logger.info(f"Adding {len(mitre_patterns)} MITRE patterns to event {event_id}")
-                            self._add_mitre_galaxies(event_id, mitre_patterns)
+                            failed_patterns = self._add_mitre_galaxies(event_id, mitre_patterns) or []
                         
                         return {
                             'success': True,
                             'event_id': event_id,
-                            'message': f'Event {event_id} created successfully',
+                            'message': (f'Event {event_id} created; MITRE galaxy attachments failed: ' + ', '.join(failed_patterns) if failed_patterns else f'Event {event_id} created successfully'),
                         }
                 elif 'name' in response and 'API description' in response.get('name', ''):
                     # Should be unreachable now if we serialize correctly, but keep safe
@@ -196,7 +197,7 @@ class MISPClient:
             logger.exception(f"Unexpected error creating MISP event: {str(e)}")
             raise MISPIntegrationError(f"MISP integration failed: {str(e)}")
 
-    def _add_mitre_galaxies(self, event_id: int, mitre_patterns: List[str]) -> None:
+    def _add_mitre_galaxies(self, event_id: int, mitre_patterns: List[str]) -> List[str]:
         """
         Add MITRE ATT&CK galaxy clusters to an event.
         
@@ -204,6 +205,7 @@ class MISPClient:
             event_id: Event ID
             mitre_patterns: List of MITRE technique IDs (e.g., ["T1234"])
         """
+        failures = []
         try:
             # Attempt to check if MITRE galaxy is available for debugging purposes, but do not block
             try:
@@ -235,15 +237,19 @@ class MISPClient:
                     
                     # Log response to help debug if it fails silently
                     if isinstance(response, dict) and 'errors' in response:
+                        failures.append(pattern)
                         logger.error(f"Failed to add galaxy cluster {pattern}: {response['errors']}")
                     else:
                         logger.info(f"Add galaxy cluster response: {json.dumps(response) if isinstance(response, dict) else str(response)}")
                         
                 except Exception as e:
+                    failures.append(pattern)
                     logger.warning(f"Failed to add MITRE pattern {pattern}: {str(e)}")
                     
         except Exception as e:
             logger.exception(f"Failed to add MITRE galaxies to event {event_id}: {str(e)}")
+            return list(mitre_patterns)
+        return failures
 
 
 def parse_infrastructure_summary(infrastructure_text: str) -> List[Dict[str, str]]:
@@ -316,9 +322,23 @@ def parse_infrastructure_summary(infrastructure_text: str) -> List[Dict[str, str
         if hash_val not in [a['value'] for a in attributes]:
             attributes.append({'type': 'md5', 'value': hash_val})
 
-    # Extract domains
-    for match in re.finditer(domain_pattern, cleaned_text):
+    # Extract URLs and email addresses first, so their component domains
+    # are not mistaken for separate indicators.
+    url_pattern = r'https?://[^\s<>"\x27]+'
+    domain_text = re.sub(url_pattern, ' ', cleaned_text, flags=re.IGNORECASE)
+    domain_text = re.sub(email_pattern, ' ', domain_text)
+    for match in re.finditer(url_pattern, cleaned_text, flags=re.IGNORECASE):
+        url = match.group().rstrip(".,;:)]}")
+        if url not in [a['value'] for a in attributes]:
+            attributes.append({'type': 'url', 'value': url})
+
+    file_extensions = {'dll', 'exe', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
+                       'pdf', 'txt', 'csv', 'json', 'xml', 'sys', 'bin', 'msi',
+                       'zip', 'rar', 'gz', 'png', 'jpg', 'jpeg', 'log'}
+    for match in re.finditer(domain_pattern, domain_text, flags=re.IGNORECASE):
         domain = match.group().lower()
+        if domain.rsplit('.', 1)[-1] in file_extensions:
+            continue
         if domain not in [a['value'] for a in attributes]:
             attributes.append({'type': 'domain', 'value': domain})
 

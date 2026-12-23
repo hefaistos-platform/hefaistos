@@ -121,6 +121,14 @@ class Query(graphene.ObjectType):
         return generate_next_hunt_id(user.organization)
 
 
+def _validate_report_choices(input):
+    for field, choices in (("status", ADVOPSReport.Status.values),
+                           ("priority", ADVOPSReport.Priority.values)):
+        value = getattr(input, field, None)
+        if value is not None and value not in choices:
+            raise GraphQLError(f"Invalid {field}")
+
+
 class CreateADVOPSReport(graphene.Mutation):
     class Arguments:
         input = ADVOPSReportInput(required=True)
@@ -141,6 +149,9 @@ class CreateADVOPSReport(graphene.Mutation):
             hunt_id = generate_next_hunt_id(user.organization)
             logger.info(f"Auto-generated hunt ID: {hunt_id}")
         
+        _validate_report_choices(input)
+        if ADVOPSReport.objects.filter(hunt_id=hunt_id).exists():
+            raise GraphQLError("Hunt ID already exists")
         report = ADVOPSReport.objects.create(
             hunt_id=hunt_id,
             hypothesis=input.hypothesis or "",
@@ -179,8 +190,10 @@ class UpdateADVOPSReport(graphene.Mutation):
         except ADVOPSReport.DoesNotExist:
             raise GraphQLError("Not found")
 
+        _validate_report_choices(input)
+        if getattr(input, "hunt_id", None) not in (None, report.hunt_id):
+            raise GraphQLError("Hunt ID cannot be changed")
         for field in [
-            "hunt_id",
             "hypothesis",
             "status",
             "priority",

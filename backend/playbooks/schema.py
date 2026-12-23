@@ -4550,9 +4550,9 @@ def serialize_playbook_graph_hex_v2(graph: PlaybookGraph) -> dict:
         node_data = {
             "id": str(node.id),
             "name": node.layer_name,
-            "type": "detection",  # Could be enhanced with node.node_type
+            "type": (node.ui_metadata or {}).get("type", "detection"),
             "layer": None,  # Will be populated from graph structure
-            "description": "",  # Could come from node.ui_metadata
+            "description": (node.ui_metadata or {}).get("description", ""),
             "position": {
                 "x": float(node.position_x) if node.position_x else 0,
                 "y": float(node.position_y) if node.position_y else 0
@@ -4632,7 +4632,7 @@ def serialize_playbook_graph_hex_v2(graph: PlaybookGraph) -> dict:
             "detection_rule": graph.detection_rule or "",
             "free_rule": (graph.opentide_yaml or {}).get("freeRule") if isinstance(graph.opentide_yaml, dict) else None,
             "rule_format": graph.detection_rule_format.lower() or "kql",
-            "data_sources": [],
+            "data_sources": list(graph.required_data_sources.order_by("name").values_list("name", flat=True)),
             "blind_spots": [s.strip() for s in (graph.blind_spots or "").split('\n') if s.strip()]
         },
         "operational_context": {
@@ -4647,7 +4647,6 @@ def serialize_playbook_graph_hex_v2(graph: PlaybookGraph) -> dict:
             "test_expected_output": graph.test_expected_output or "",
             "negative_tests": graph.negative_tests or [],
             "test_runs": test_runs_lib.for_export(graph.test_runs),
-            "test_environment": "",
             "target_file_path": graph.target_file_path or ""
         },
         "soar_configuration": {
@@ -4666,13 +4665,22 @@ def serialize_playbook_graph_hex_v2(graph: PlaybookGraph) -> dict:
         "audit_trail": {
             "robustness_level": graph.robustness_level or 0,
             "data_source_robustness": graph.data_source_robustness or "",
-            "data_source_maturity": "",
+            "data_source_maturity": graph.data_source_maturity or "",
             "notes": graph.notes or "",
-            "validation_status": "Not validated"
+            "validation_status": graph.test_validation_status
         }
     }
     
     return export_data
+
+
+def _restore_hex_data_sources(graph, detection_logic):
+    # Resolve by tenant-scoped names rather than portable source IDs.
+    names = detection_logic.get("data_sources")
+    if isinstance(names, list) and all(isinstance(name, str) for name in names):
+        graph.required_data_sources.set(
+            DataSource.objects.filter(organization=graph.organization, name__in=names)
+        )
 
 
 def deserialize_playbook_graph_hex_v2(data: dict, organization, author) -> PlaybookGraph:
@@ -4751,6 +4759,7 @@ def deserialize_playbook_graph_hex_v2(data: dict, organization, author) -> Playb
         # Audit & Valuation
         robustness_level=audit_trail.get("robustness_level", 0),
         data_source_robustness=audit_trail.get("data_source_robustness", ""),
+        data_source_maturity=audit_trail.get("data_source_maturity", ""),
         
         # SOAR Configuration
         alert_trigger=soar_config.get("alert_trigger", ""),
@@ -4772,6 +4781,7 @@ def deserialize_playbook_graph_hex_v2(data: dict, organization, author) -> Playb
         organization,
     )
     graph.tags.set(tenant_tags)
+    _restore_hex_data_sources(graph, detection_logic)
 
     if (graph.status or '').upper() == str(DetectionPlaybook.PlaybookStatus.DEPLOYED):
         _upsert_l1_portal_snapshot(graph)
@@ -4790,7 +4800,8 @@ def deserialize_playbook_graph_hex_v2(data: dict, organization, author) -> Playb
             position_x=position.get("x", 0),
             position_y=position.get("y", 0),
             color=node_data.get("color", "#95E1D3"),
-            ui_metadata={"type": node_data.get("type", "detection")}
+            ui_metadata={"type": node_data.get("type", "detection"),
+                         "description": node_data.get("description", "")}
         )
         
         # Add MITRE mappings to node
@@ -4841,7 +4852,8 @@ def _apply_nodes_edges_from_hex_v2(graph: PlaybookGraph, graph_structure: dict) 
             position_x=position.get("x", 0),
             position_y=position.get("y", 0),
             color=node_data.get("color", "#95E1D3"),
-            ui_metadata={"type": node_data.get("type", "detection")}
+            ui_metadata={"type": node_data.get("type", "detection"),
+                         "description": node_data.get("description", "")}
         )
 
         mitre_ids = node_data.get("mitre_techniques", [])
@@ -4932,6 +4944,8 @@ def update_playbook_graph_from_hex_v2(data: dict, graph: PlaybookGraph, author, 
 
     graph.robustness_level = audit_trail.get("robustness_level", 0)
     graph.data_source_robustness = audit_trail.get("data_source_robustness", "")
+    if "data_source_maturity" in audit_trail:
+        graph.data_source_maturity = audit_trail["data_source_maturity"]
 
     graph.alert_trigger = soar_config.get("alert_trigger", "")
     graph.default_severity = soar_config.get("default_severity", "MEDIUM")
@@ -4952,6 +4966,7 @@ def update_playbook_graph_from_hex_v2(data: dict, graph: PlaybookGraph, author, 
         graph.organization,
     )
     graph.tags.set(tenant_tags)
+    _restore_hex_data_sources(graph, detection_logic)
 
     _clear_graph_nodes_and_edges(graph)
     _apply_nodes_edges_from_hex_v2(graph, graph_structure)

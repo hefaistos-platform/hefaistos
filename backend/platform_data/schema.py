@@ -1118,8 +1118,13 @@ class Query(graphene.ObjectType):
         mappings = D3fendAttackMapping.objects.filter(attack_technique=attack_technique)
         recommended = [m.d3fend_technique for m in mappings]
         
+        user = info.context.user
+        if user.is_anonymous or not user.organization_id:
+            raise Exception("Authentication and organization required")
+
         # Get current coverage from deployed playbooks
         deployed_playbooks = PlaybookGraph.objects.filter(
+            organization=user.organization,
             status='DEPLOYED',
             mitre_technique=attack_technique
         ).prefetch_related('d3fend_techniques')
@@ -1134,7 +1139,7 @@ class Query(graphene.ObjectType):
         # Calculate coverage percentage
         coverage_percentage = 0.0
         if recommended:
-            coverage_percentage = (len(current_coverage) / len(recommended)) * 100
+            coverage_percentage = (len(current_coverage.intersection(recommended)) / len(recommended)) * 100
         
         return D3fendGapAnalysisType(
             attack_technique=attack_technique,
@@ -1146,8 +1151,13 @@ class Query(graphene.ObjectType):
     
     def resolve_d3fend_coverage_matrix(self, info):
         """Get full D3FEND coverage matrix organized by tactic"""
+        user = info.context.user
+        if user.is_anonymous or not user.organization_id:
+            raise Exception("Authentication and organization required")
+
         # Get deployed playbooks with D3FEND techniques
         deployed_playbooks = PlaybookGraph.objects.filter(
+            organization=user.organization,
             status='DEPLOYED'
         ).prefetch_related('d3fend_techniques')
         

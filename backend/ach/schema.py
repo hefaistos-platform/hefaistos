@@ -150,6 +150,7 @@ class CreateACHAnalysis(graphene.Mutation):
 
     analysis = graphene.Field(ACHAnalysisType)
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, title, description="", tlp_classification=None):
         user = info.context.user
         if user.is_anonymous:
@@ -170,6 +171,7 @@ class UpdateACHTlpClassification(graphene.Mutation):
 
     analysis = graphene.Field(ACHAnalysisType)
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, analysis_id, tlp_classification):
         user = info.context.user
         if user.is_anonymous:
@@ -191,6 +193,7 @@ class AddHypothesis(graphene.Mutation):
 
     hypothesis = graphene.Field(HypothesisType)
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, analysis_id, content, mitre_technique_id=None):
         user = info.context.user
         if user.is_anonymous:
@@ -221,6 +224,7 @@ class AddEvidence(graphene.Mutation):
 
     evidence = graphene.Field(EvidenceType)
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, analysis_id, content, credibility='MEDIUM', data_source_id=None, log_reference=None):
         user = info.context.user
         if user.is_anonymous:
@@ -234,9 +238,9 @@ class AddEvidence(graphene.Mutation):
         ds = None
         if data_source_id:
             try:
-                ds = DataSource.objects.get(id=data_source_id)
+                ds = DataSource.objects.get(id=data_source_id, organization=user.organization)
             except DataSource.DoesNotExist:
-                pass
+                raise Exception("Data source not found or access denied")
 
         evidence = Evidence.objects.create(
             analysis=analysis, 
@@ -255,6 +259,7 @@ class UpdateHypothesis(graphene.Mutation):
 
     hypothesis = graphene.Field(HypothesisType)
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, hypothesis_id, content, mitre_technique_id=None):
         user = info.context.user
         if user.is_anonymous:
@@ -284,6 +289,7 @@ class DeleteHypothesis(graphene.Mutation):
 
     ok = graphene.Boolean()
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, hypothesis_id):
         user = info.context.user
         if user.is_anonymous:
@@ -310,6 +316,7 @@ class UpdateEvidence(graphene.Mutation):
 
     evidence = graphene.Field(EvidenceType)
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, evidence_id, content, credibility=None, data_source_id=None, log_reference=None):
         user = info.context.user
         if user.is_anonymous:
@@ -328,9 +335,9 @@ class UpdateEvidence(graphene.Mutation):
         
         if data_source_id:
             try:
-                evidence.data_source = DataSource.objects.get(id=data_source_id)
+                evidence.data_source = DataSource.objects.get(id=data_source_id, organization=user.organization)
             except DataSource.DoesNotExist:
-                pass
+                raise Exception("Data source not found or access denied")
         elif data_source_id == "":
             evidence.data_source = None
         
@@ -343,6 +350,7 @@ class DeleteEvidence(graphene.Mutation):
 
     ok = graphene.Boolean()
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, evidence_id):
         user = info.context.user
         if user.is_anonymous:
@@ -366,6 +374,7 @@ class ApplyACHTemplate(graphene.Mutation):
 
     analysis = graphene.Field(ACHAnalysisType)
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, analysis_id, template_id):
         user = info.context.user
         if user.is_anonymous:
@@ -404,6 +413,7 @@ class CreateACHTemplate(graphene.Mutation):
 
     template = graphene.Field(ACHTemplateType)
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, title, description="", hypotheses=None, evidence=None, tlp_classification=None):
         # Optional: gate on admin role
         user = info.context.user
@@ -432,6 +442,7 @@ class SaveACHAsTemplate(graphene.Mutation):
 
     template = graphene.Field(ACHTemplateType)
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, analysis_id, title, description=""):
         user = info.context.user
         if user.is_anonymous:
@@ -471,6 +482,7 @@ class CheckACHBias(graphene.Mutation):
 
     result = graphene.Field(BiasCheckResultType)
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, hypothesis_content, evidence_content, score, other_hypotheses):
         user = info.context.user
         if user.is_anonymous:
@@ -496,6 +508,7 @@ class UpdateMatrixCell(graphene.Mutation):
 
     cell = graphene.Field(MatrixCellType)
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, hypothesis_id, evidence_id, score):
         user = info.context.user
         if user.is_anonymous:
@@ -522,6 +535,7 @@ class UpdateACHStatus(graphene.Mutation):
 
     analysis = graphene.Field(ACHAnalysisType)
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, analysis_id, status):
         user = info.context.user
         if user.is_anonymous:
@@ -552,6 +566,7 @@ class SetACHRemotePull(graphene.Mutation):
     message = graphene.String()
     analysis = graphene.Field(ACHAnalysisType)
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, analysis_id, enabled):
         user = info.context.user
         if user.is_anonymous:
@@ -618,6 +633,7 @@ class GenerateACHContent(graphene.Mutation):
 
     result = graphene.Field(GeneratedACHContentType)
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, description):
         user = info.context.user
         if user.is_anonymous:
@@ -644,6 +660,7 @@ class DeleteACHAnalysis(graphene.Mutation):
 
     ok = graphene.Boolean()
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, analysis_id):
         user = info.context.user
         if user.is_anonymous:
@@ -668,6 +685,7 @@ class CloneACHAnalysis(graphene.Mutation):
 
     analysis = graphene.Field(ACHAnalysisType)
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, analysis_id):
         user = info.context.user
         if user.is_anonymous:
@@ -733,6 +751,7 @@ class CreatePlaybookGraphFromHypothesis(graphene.Mutation):
     playbook_graph = graphene.Field(lambda: PlaybookGraphType)
     ok = graphene.Boolean()
 
+    @role_required([Roles.ADMIN, Roles.ANALYST, Roles.REVIEWER])
     def mutate(self, info, hypothesis_id):
         user = info.context.user
         if user.is_anonymous:
